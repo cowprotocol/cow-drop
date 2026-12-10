@@ -273,3 +273,69 @@ contract SameTransaction {
         }
     }
 }
+
+interface IMockPullable {
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
+/// @dev Across's `SpokePool`, reduced to pulling the deposit and remembering its terms.
+contract MockSpokePool {
+    address public depositor;
+    address public recipient;
+    address public inputToken;
+    address public outputToken;
+    uint256 public inputAmount;
+    uint256 public outputAmount;
+    uint256 public destinationChainId;
+    uint32 public fillDeadlineOffset;
+
+    function depositV3Now(
+        address depositor_,
+        address recipient_,
+        address inputToken_,
+        address outputToken_,
+        uint256 inputAmount_,
+        uint256 outputAmount_,
+        uint256 destinationChainId_,
+        address,
+        uint32 fillDeadlineOffset_,
+        uint32,
+        bytes calldata
+    ) external payable {
+        IMockPullable(inputToken_).transferFrom(msg.sender, address(this), inputAmount_);
+        depositor = depositor_;
+        recipient = recipient_;
+        inputToken = inputToken_;
+        outputToken = outputToken_;
+        inputAmount = inputAmount_;
+        outputAmount = outputAmount_;
+        destinationChainId = destinationChainId_;
+        fillDeadlineOffset = fillDeadlineOffset_;
+    }
+}
+
+/// @dev CCTP v2's `TokenMessengerV2`, reduced to pulling the burn and remembering its terms.
+contract MockTokenMessenger {
+    uint256 public amount;
+    uint32 public destinationDomain;
+    bytes32 public mintRecipient;
+    uint256 public maxFee;
+    uint32 public minFinalityThreshold;
+
+    function depositForBurn(
+        uint256 amount_,
+        uint32 destinationDomain_,
+        bytes32 mintRecipient_,
+        address burnToken,
+        bytes32,
+        uint256 maxFee_,
+        uint32 minFinalityThreshold_
+    ) external {
+        IMockPullable(burnToken).transferFrom(msg.sender, address(this), amount_);
+        amount = amount_;
+        destinationDomain = destinationDomain_;
+        mintRecipient = mintRecipient_;
+        maxFee = maxFee_;
+        minFinalityThreshold = minFinalityThreshold_;
+    }
+}

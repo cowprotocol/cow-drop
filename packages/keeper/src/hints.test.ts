@@ -1,4 +1,4 @@
-import type { DropStepJson } from '@cowprotocol/cow-drop-sdk'
+import { ACROSS_SPOKE_POOLS, CCTP_TOKEN_MESSENGER, type DropStepJson } from '@cowprotocol/cow-drop-sdk'
 import { describe, expect, it } from 'vitest'
 
 import { COW, OWNER, recipeJson, WXDAI } from './fixtures.js'
@@ -42,6 +42,30 @@ describe('deriveHints', () => {
         },
       }).tokens,
     ).toEqual([wxdai])
+  })
+
+  it('watches what a bridge step sends', () => {
+    const recipient = '0x4444444444444444444444444444444444444444'
+    const across = hintsFor({
+      type: 'bridgeAcross',
+      spokePool: ACROSS_SPOKE_POOLS[1]!,
+      inputToken: WXDAI,
+      outputToken: COW,
+      destinationChainId: 8453,
+      recipient,
+      limitPrice: { numerator: '995', denominator: '1000' },
+    })
+    const cctp = hintsFor({
+      type: 'bridgeCctp',
+      tokenMessenger: CCTP_TOKEN_MESSENGER,
+      usdc: WXDAI,
+      destinationDomain: 6,
+      recipient,
+    })
+
+    expect(across.tokens).toEqual([wxdai])
+    expect(cctp.tokens).toEqual([wxdai])
+    expect(across.blind).toBe(false)
   })
 
   it('watches the native balance for a wrapNative recipe', () => {

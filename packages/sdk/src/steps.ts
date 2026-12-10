@@ -1,7 +1,9 @@
 import { encodeFunctionData, type Address, type Hex } from 'viem'
 
 import { COW_DROP_APP_DATA } from './appData.js'
+import { ACROSS_MAX_FILL_DEADLINE_SECONDS, CCTP_CHAINS, CCTP_FAST, CCTP_STANDARD } from './bridgeOut.js'
 import {
+  BRIDGE_STEPS_ABI,
   GUARD_STEPS_ABI,
   CONVERT_STEPS_ABI,
   HOOK_PAYMENT_STEPS_ABI,
@@ -185,6 +187,31 @@ export interface PaymentParams {
   appData?: Hex
 }
 
+export interface BridgeAcrossParams {
+  spokePool: Address
+  inputToken: Address
+  /** The token `recipient` is paid in on the destination chain. */
+  outputToken: Address
+  destinationChainId: bigint
+  /** Explicit, because the owner's address here may be nobody's there: a Safe, say. */
+  recipient: Address
+  /** The least `outputToken` per `inputToken` the relayer may deliver: 0.995 caps its cut at 0.5%. */
+  limitPrice: LimitPriceFraction
+  /** Defaults to Across's maximum, which leaves time for a slow fill before a refund. */
+  fillDeadlineSeconds?: bigint
+}
+
+export interface BridgeCctpParams {
+  tokenMessenger: Address
+  usdc: Address
+  destinationDomain: number
+  recipient: Address
+  /** Caps a fast transfer's fee. Defaults to zero. */
+  maxFeeBps?: bigint
+  /** `CCTP_FAST` or `CCTP_STANDARD`, the default. */
+  minFinalityThreshold?: number
+}
+
 /** Comparison operators, in the order `GuardSteps.Comparison` declares them. */
 export const COMPARISONS = ['gt', 'gte', 'lt', 'lte', 'eq'] as const
 export type Comparison = (typeof COMPARISONS)[number]
@@ -246,6 +273,17 @@ function assertDistinctTokens(sellToken: Address, buyToken: Address): void {
   if (sellToken.toLowerCase() === buyToken.toLowerCase()) {
     throw new Error(`sellToken and buyToken are the same (${sellToken}); an order cannot trade a token for itself`)
   }
+}
+
+function requireBridgeSteps(deployment: Pick<DropDeployment, 'bridgeSteps'>): Address {
+  if (!deployment.bridgeSteps) {
+    throw new Error('this generation has no BridgeSteps deployment; compile against generation 2 or later')
+  }
+  return deployment.bridgeSteps
+}
+
+function requireRecipient(recipient: Address): void {
+  if (recipient.toLowerCase() === ZERO_ADDRESS) throw new Error('a bridge step needs a non-zero recipient')
 }
 
 /**
@@ -726,6 +764,70 @@ export const steps = {
         args: [notBefore, notAfter],
       }),
       false,
+    )
+  },
+
+  /**
+   * Send the drop's whole balance of `inputToken` to another chain through Across.
+   *
+   * Reusable: a deposit nobody fills by the deadline is refunded to the drop, which runs again. Guard
+   * it with `requireMinBalance`, or a balance too small to cover the relayer's gas is deposited and
+   * refunded over and over.
+   */
+  bridgeAcross(deployment: Pick<DropDeployment, 'bridgeSteps' | 'chainId'>, params: BridgeAcrossParams): DropCall {
+    const bridgeSteps = requireBridgeSteps(deployment)
+    requireRecipient(params.recipient)
+    if (params.destinationChainId === BigInt(deployment.chainId)) {
+      throw new Error("bridgeAcross needs a destination chain other than the drop's own")
+    }
+    const fillDeadlineSeconds = params.fillDeadlineSeconds ?? BigInt(ACROSS_MAX_FILL_DEADLINE_SECONDS)
+    if (fillDeadlineSeconds <= 0n || fillDeadlineSeconds > BigInt(ACROSS_MAX_FILL_DEADLINE_SECONDS)) {
+      throw new Error(`fillDeadlineSeconds must be between 1 and ${ACROSS_MAX_FILL_DEADLINE_SECONDS}`)
+    }
+    return stepCall(
+      bridgeSteps,
+      encodeFunctionData({
+        abi: BRIDGE_STEPS_ABI,
+        functionName: 'bridgeAcross',
+        args: [
+          params.spokePool,
+          params.inputToken,
+          params.outputToken,
+          params.destinationChainId,
+          params.recipient,
+          params.limitPrice.numerator,
+          params.limitPrice.denominator,
+          Number(fillDeadlineSeconds),
+        ],
+      }),
+    )
+  },
+
+  /**
+   * Burn the drop's whole USDC balance through CCTP v2, minted to `recipient` on another chain.
+   *
+   * **The mint is not automatic**: someone has to relay Circle's attestation to the destination chain.
+   * Anyone can, and until they do the USDC is burned here and not yet minted there.
+   */
+  bridgeCctp(deployment: Pick<DropDeployment, 'bridgeSteps' | 'chainId'>, params: BridgeCctpParams): DropCall {
+    const bridgeSteps = requireBridgeSteps(deployment)
+    requireRecipient(params.recipient)
+    if (CCTP_CHAINS[deployment.chainId]?.domain === params.destinationDomain) {
+      throw new Error("bridgeCctp needs a destination domain other than the drop's own")
+    }
+    const maxFeeBps = params.maxFeeBps ?? 0n
+    if (maxFeeBps < 0n || maxFeeBps >= 10_000n) throw new Error('maxFeeBps must be below 10000')
+    const threshold = params.minFinalityThreshold ?? CCTP_STANDARD
+    if (threshold !== CCTP_FAST && threshold !== CCTP_STANDARD) {
+      throw new Error(`minFinalityThreshold must be ${CCTP_FAST} (fast) or ${CCTP_STANDARD} (standard)`)
+    }
+    return stepCall(
+      bridgeSteps,
+      encodeFunctionData({
+        abi: BRIDGE_STEPS_ABI,
+        functionName: 'bridgeCctp',
+        args: [params.tokenMessenger, params.usdc, params.destinationDomain, params.recipient, maxFeeBps, threshold],
+      }),
     )
   },
 

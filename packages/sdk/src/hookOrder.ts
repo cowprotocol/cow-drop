@@ -29,6 +29,16 @@ export const COW_VAULT_RELAYER: Address = '0xC92E8bdf79f0507f65a392b0ab4667716BF
  */
 export const DEFAULT_HOOK_GAS_LIMIT = 800_000n
 
+/** Gas for a post-hook activating a bridge drop, whose first activation measured ~415k at most. */
+export const DEFAULT_POST_HOOK_GAS_LIMIT = 600_000n
+
+/** One CoW hook, as an appData document lists it. */
+export interface AppDataHook {
+  target: Address
+  callData: Hex
+  gasLimit: bigint
+}
+
 const KIND_SELL: Hex = '0xf3b277728b3fee749481eb3e0b3b48980dbbab78658fc419025cb16eee346775'
 const BALANCE_ERC20: Hex = '0x5a28e9363bb942b639270062aa6bb295f434bcdfc42c97267bf003f272060dc9'
 
@@ -152,13 +162,33 @@ export function hookAppDataTemplate(params: {
   gasLimit?: bigint
   /** The contract the hook calls. Defaults to the executor; a payment's hook calls `PaymentSteps`. */
   target?: Address
+  /** Run after the trade, e.g. `bridgeActivationHook` for an order paying a bridge drop. */
+  postHooks?: readonly AppDataHook[]
 }): AppDataTemplate {
   const gasLimit = params.gasLimit ?? DEFAULT_HOOK_GAS_LIMIT
   const target = getAddress(params.target ?? params.deployment.executor)
   return {
     prefix: '{"appCode":"cow-drop","metadata":{"hooks":{"pre":[{"callData":"0x',
-    suffix: `","gasLimit":"${gasLimit}","target":"${target}"}]}},"version":"1.1.0"}`,
+    suffix: `","gasLimit":"${gasLimit}","target":"${target}"}]${postHooksJson(params.postHooks)}}},"version":"1.1.0"}`,
   }
+}
+
+/**
+ * The appData document of an order with post-hooks and no pre-hook: a hook-free follow-up order, or a
+ * pre-signed one. Commit its hash as the step's `appData`, and hand the document to the keeper.
+ */
+export function postHookAppDataDocument(postHooks: readonly AppDataHook[]): string {
+  if (postHooks.length === 0) throw new Error('no post-hooks: use COW_DROP_APP_DATA_DOCUMENT')
+  return `{"appCode":"cow-drop","metadata":{"hooks":{${postHooksJson(postHooks).slice(1)}}},"version":"1.1.0"}`
+}
+
+/** `,"post":[…]`, or nothing. Keys sorted like the pre-hook's, so both read the same. */
+function postHooksJson(hooks: readonly AppDataHook[] | undefined): string {
+  if (!hooks || hooks.length === 0) return ''
+  const entries = hooks.map(
+    (hook) => `{"callData":"${hook.callData}","gasLimit":"${hook.gasLimit}","target":"${getAddress(hook.target)}"}`,
+  )
+  return `,"post":[${entries.join(',')}]`
 }
 
 /**

@@ -150,6 +150,28 @@ export type DropStepJson =
    */
   | { type: 'claimCooldown'; cooldownSeconds: number | string }
   | { type: 'wrapNative'; wrappedNative: Address; allowFailure?: boolean }
+  /** Send the whole balance of `inputToken` to `recipient` on another chain, through Across. */
+  | {
+      type: 'bridgeAcross'
+      spokePool: Address
+      inputToken: Address
+      outputToken: Address
+      destinationChainId: number | string
+      recipient: Address
+      /** The least output per unit of input: 0.995 caps the bridge's cut at 0.5%. */
+      limitPrice: LimitPriceJson
+      fillDeadlineSeconds?: number | string
+    }
+  /** Burn the whole USDC balance through CCTP v2, minted to `recipient` once someone relays it. */
+  | {
+      type: 'bridgeCctp'
+      tokenMessenger: Address
+      usdc: Address
+      destinationDomain: number | string
+      recipient: Address
+      maxFeeBps?: number | string
+      minFinalityThreshold?: number | string
+    }
   | { type: 'approveMax'; token: Address; spender: Address; allowFailure?: boolean }
   /**
    * Approve exactly the balance that arrived. The allowance counterpart of the other amount-dependent
@@ -484,6 +506,25 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
       })
     case 'wrapNative':
       return steps.wrapNative(deployment, step)
+    case 'bridgeAcross':
+      return steps.bridgeAcross(deployment, {
+        spokePool: step.spokePool,
+        inputToken: step.inputToken,
+        outputToken: step.outputToken,
+        destinationChainId: BigInt(step.destinationChainId),
+        recipient: step.recipient,
+        limitPrice: resolveLimitPrice(step.limitPrice),
+        fillDeadlineSeconds: step.fillDeadlineSeconds === undefined ? undefined : BigInt(step.fillDeadlineSeconds),
+      })
+    case 'bridgeCctp':
+      return steps.bridgeCctp(deployment, {
+        tokenMessenger: step.tokenMessenger,
+        usdc: step.usdc,
+        destinationDomain: Number(step.destinationDomain),
+        recipient: step.recipient,
+        maxFeeBps: step.maxFeeBps === undefined ? undefined : BigInt(step.maxFeeBps),
+        minFinalityThreshold: step.minFinalityThreshold === undefined ? undefined : Number(step.minFinalityThreshold),
+      })
     case 'sweep':
       return steps.sweep(deployment, { token: step.token, to: step.to })
     case 'approveMax':

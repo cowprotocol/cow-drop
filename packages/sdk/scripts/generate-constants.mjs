@@ -48,6 +48,7 @@ const stopLoss = artifact('StopLossSteps.sol/StopLossSteps.json')
 const payment = artifact('PaymentSteps.sol/PaymentSteps.json')
 const convert = artifact('ConvertSteps.sol/ConvertSteps.json')
 const cooldown = artifact('CooldownSteps.sol/CooldownSteps.json')
+const bridge = artifact('BridgeSteps.sol/BridgeSteps.json')
 const sellBalance = artifact('SellBalanceHandler.sol/SellBalanceHandler.json')
 const paymentHandler = artifact('PaymentHandler.sol/PaymentHandler.json')
 const hookPayment = artifact('HookPaymentSteps.sol/HookPaymentSteps.json')
@@ -99,7 +100,7 @@ const FIELDS = [
  * later still — that a generation can absorb a new step contract without moving an address is the
  * whole reason these are optional rather than a reason to cut a generation.
  */
-const OPTIONAL_FIELDS = ['bungeeReceiver', 'paymentSteps', 'convertSteps', 'cooldownSteps', 'sellBalanceHandler', 'paymentHandler', 'hookPaymentSteps']
+const OPTIONAL_FIELDS = ['bungeeReceiver', 'paymentSteps', 'convertSteps', 'cooldownSteps', 'bridgeSteps', 'sellBalanceHandler', 'paymentHandler', 'hookPaymentSteps']
 
 const byGeneration = new Map()
 for (const dir of readdirSync(deploymentsDir)) {
@@ -188,6 +189,8 @@ export const PAYMENT_STEPS_ABI = ${JSON.stringify(payment.abi, null, 2)} as cons
 export const CONVERT_STEPS_ABI = ${JSON.stringify(convert.abi, null, 2)} as const
 
 export const COOLDOWN_STEPS_ABI = ${JSON.stringify(cooldown.abi, null, 2)} as const
+
+export const BRIDGE_STEPS_ABI = ${JSON.stringify(bridge.abi, null, 2)} as const
 
 /** The ComposableCoW handler behind an order posted before its drop is activated. */
 export const SELL_BALANCE_HANDLER_ABI = ${JSON.stringify(sellBalance.abi, null, 2)} as const

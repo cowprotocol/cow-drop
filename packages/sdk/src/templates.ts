@@ -1,7 +1,16 @@
-import type { Address, Hex } from 'viem'
+import { keccak256, toBytes, type Address, type Hex } from 'viem'
 
-import { LATEST_GENERATION } from './generated/deployments.js'
-import type { DropRecipeJson, LimitPriceJson } from './recipe.js'
+import {
+  ACROSS_SPOKE_POOLS,
+  CCTP_CHAINS,
+  CCTP_FAST,
+  CCTP_STANDARD,
+  CCTP_TOKEN_MESSENGER,
+  bridgeActivationHook,
+} from './bridgeOut.js'
+import { LATEST_GENERATION, getDeployment } from './generated/deployments.js'
+import { hookAppDataTemplate, postHookAppDataDocument, type AppDataHook } from './hookOrder.js'
+import { compileRecipe, type DropRecipeJson, type LimitPriceJson } from './recipe.js'
 import { COW_DROP_APP_DATA } from './appData.js'
 
 /**
@@ -110,6 +119,12 @@ export interface SwapOnArrivalParams extends RecipeGuards {
     /** How far below the oracle's number to set the limit, in basis points. Defaults to 50 (0.5%). */
     haircutBps?: number
   }
+  /**
+   * Hooks the solver runs after the trade, such as `bridgeActivationHook` when `receiver` is a bridge
+   * drop. Every order carries them, so they replace `appData`: register `postHookAppDataDocument`
+   * with the keeper.
+   */
+  postHooks?: AppDataHook[]
 }
 
 /**
@@ -130,6 +145,9 @@ export function swapOnArrival(params: SwapOnArrivalParams): DropRecipeJson {
 
   steps.push(...balanceGuard(params, params.sellToken))
 
+  const postHooks = params.postHooks ?? []
+  const appData = postHooks.length > 0 ? keccak256(toBytes(postHookAppDataDocument(postHooks))) : params.appData
+
   if (params.activation === 'hook') {
     if (params.oracle) throw new Error("activation: 'hook' does not support an oracle limit")
     // The order is sized from the token balance before the hook runs, so there is nothing to wrap into it.
@@ -144,6 +162,9 @@ export function swapOnArrival(params: SwapOnArrivalParams): DropRecipeJson {
       // A guard only holds on every order if the step is strict. With none, the hook is needed
       // once and later orders can go out without it.
       ...(timeGuards(params).length + balanceGuard(params, params.sellToken).length > 0 ? { strict: true } : {}),
+      ...(postHooks.length > 0
+        ? { appDataTemplate: hookAppDataTemplate({ deployment: getDeployment(params.chainId), postHooks }), appData }
+        : {}),
     })
     return {
       version: 1,
@@ -173,7 +194,7 @@ export function swapOnArrival(params: SwapOnArrivalParams): DropRecipeJson {
             haircutBps: params.oracle.haircutBps ?? 50,
           },
           validitySeconds: params.validitySeconds ?? 30 * 60,
-          appData: params.appData ?? COW_DROP_APP_DATA,
+          appData: appData ?? COW_DROP_APP_DATA,
         }
       : {
           type: 'presignSellAll',
@@ -182,7 +203,7 @@ export function swapOnArrival(params: SwapOnArrivalParams): DropRecipeJson {
           receiver: params.receiver ?? params.owner,
           limitPrice: params.limitPrice,
           validitySeconds: params.validitySeconds ?? 30 * 60,
-          appData: params.appData ?? COW_DROP_APP_DATA,
+          appData: appData ?? COW_DROP_APP_DATA,
         },
   )
 
@@ -519,5 +540,153 @@ export function paymentRequest(params: PaymentRequestParams): DropRecipeJson {
             appData: params.appData ?? COW_DROP_APP_DATA,
           },
     ],
+  }
+}
+
+/** Where a bridge drop sends what arrives. */
+export type BridgeRoute =
+  | {
+      protocol: 'across'
+      inputToken: Address
+      /** The token `recipient` is paid in on the destination chain. */
+      outputToken: Address
+      destinationChainId: number
+      recipient: Address
+      /** The least output per unit of input: `{ price: '0.995', … }` caps the relayer's cut at 0.5%. */
+      limitPrice: LimitPriceJson
+      fillDeadlineSeconds?: number
+    }
+  | {
+      /** USDC only. Someone has to relay the mint on the destination chain. */
+      protocol: 'cctp'
+      destinationChainId: number
+      recipient: Address
+      /** Attest before finality, for a fee capped by `maxFeeBps`. */
+      fast?: boolean
+      maxFeeBps?: number
+    }
+
+/** The token a route bridges from `chainId`. */
+export function bridgeInputToken(chainId: number, route: BridgeRoute): Address {
+  if (route.protocol === 'across') return route.inputToken
+  const source = CCTP_CHAINS[chainId]
+  if (!source) throw new Error(`CCTP is not configured for chain ${chainId}`)
+  return source.usdc
+}
+
+export interface BridgeOnArrivalParams {
+  chainId: number
+  owner: Address
+  salt?: Hex
+  label?: string
+  route: BridgeRoute
+  /**
+   * Refuse to bridge less than this. Worth setting: a balance too small to pay the relayer is never
+   * filled, refunded, and bridged again.
+   */
+  minAmount?: bigint
+}
+
+/** "Whatever lands here, send it to another chain." Reusable, so a refund is bridged again. */
+export function bridgeOnArrival(params: BridgeOnArrivalParams): DropRecipeJson {
+  const { route, chainId } = params
+  const inputToken = bridgeInputToken(chainId, route)
+  const steps: DropRecipeJson['steps'] = balanceGuard(params, inputToken)
+
+  if (route.protocol === 'across') {
+    const spokePool = ACROSS_SPOKE_POOLS[chainId]
+    if (!spokePool) throw new Error(`no Across spoke pool known for chain ${chainId}`)
+    steps.push({
+      type: 'bridgeAcross',
+      spokePool,
+      inputToken,
+      outputToken: route.outputToken,
+      destinationChainId: route.destinationChainId,
+      recipient: route.recipient,
+      limitPrice: route.limitPrice,
+      ...(route.fillDeadlineSeconds === undefined ? {} : { fillDeadlineSeconds: route.fillDeadlineSeconds }),
+    })
+  } else {
+    const destination = CCTP_CHAINS[route.destinationChainId]
+    if (!destination) throw new Error(`CCTP is not configured for chain ${route.destinationChainId}`)
+    steps.push({
+      type: 'bridgeCctp',
+      tokenMessenger: CCTP_TOKEN_MESSENGER,
+      usdc: inputToken,
+      destinationDomain: destination.domain,
+      recipient: route.recipient,
+      maxFeeBps: route.maxFeeBps ?? 0,
+      minFinalityThreshold: route.fast ? CCTP_FAST : CCTP_STANDARD,
+    })
+  }
+
+  return {
+    version: 1,
+    generation: LATEST_GENERATION,
+    label: params.label ?? `bridge to ${route.destinationChainId}`,
+    chainId,
+    owner: params.owner,
+    salt: params.salt,
+    once: false,
+    steps,
+  }
+}
+
+export interface SwapThenBridgeParams extends Omit<SwapOnArrivalParams, 'buyToken' | 'receiver' | 'postHooks'> {
+  route: BridgeRoute
+  /** The bridge drop's own floor. Defaults to `minAmount` when nothing is swapped. */
+  bridgeMinAmount?: bigint
+  postHookGasLimit?: bigint
+}
+
+export interface SwapThenBridge {
+  /** Takes the swap's proceeds, and any arrival already in the bridged token. */
+  bridge: DropRecipeJson
+  /** Absent when `sellToken` is already the bridged token. Otherwise this is the address to fund. */
+  swap?: DropRecipeJson
+  /** Register these with the keeper alongside `swap`: the pre-image of its committed appData. */
+  appDataDocuments: string[]
+}
+
+/**
+ * Swap into the bridged token and bridge it, or only bridge when there is nothing to swap.
+ *
+ * Two drops: the swap pays the bridge drop, and its orders activate that drop from a post-hook, so
+ * the solver pays for the bridge too. Register both with the keeper, which activates the bridge drop
+ * itself if a solver ever skips the hook.
+ */
+export function swapThenBridge(params: SwapThenBridgeParams): SwapThenBridge {
+  const { route, bridgeMinAmount, postHookGasLimit, ...swap } = params
+  const bridgedToken = bridgeInputToken(params.chainId, route)
+  const same = params.sellToken.toLowerCase() === bridgedToken.toLowerCase()
+
+  const bridge = bridgeOnArrival({
+    chainId: params.chainId,
+    owner: params.owner,
+    salt: params.salt,
+    route,
+    minAmount: bridgeMinAmount ?? (same ? params.minAmount : undefined),
+  })
+  if (same) return { bridge, appDataDocuments: [] }
+
+  const compiled = compileRecipe(bridge)
+  const postHooks = [
+    bridgeActivationHook({
+      deployment: compiled.deployment,
+      owner: params.owner,
+      setupData: compiled.setupData,
+      gasLimit: postHookGasLimit,
+    }),
+  ]
+  return {
+    bridge,
+    swap: swapOnArrival({
+      ...swap,
+      label: params.label ?? `swap then bridge to ${route.destinationChainId}`,
+      buyToken: bridgedToken,
+      receiver: compiled.address,
+      postHooks,
+    }),
+    appDataDocuments: [postHookAppDataDocument(postHooks)],
   }
 }

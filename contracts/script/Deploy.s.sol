@@ -10,6 +10,7 @@ import {DropBungeeReceiver} from "src/bridge/DropBungeeReceiver.sol";
 import {PaymentHandler} from "src/handlers/PaymentHandler.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
 import {IComposableCowLike, ISettlementLike} from "src/interfaces/IDropExternal.sol";
+import {BridgeSteps} from "src/steps/BridgeSteps.sol";
 import {ConvertSteps} from "src/steps/ConvertSteps.sol";
 import {CooldownSteps} from "src/steps/CooldownSteps.sol";
 import {GuardSteps} from "src/steps/GuardSteps.sol";
@@ -76,6 +77,7 @@ contract DeployScript is Script {
         address paymentSteps;
         address convertSteps;
         address cooldownSteps;
+        address bridgeSteps;
         address sellBalanceHandler;
         address paymentHandler;
         address hookPaymentSteps;
@@ -220,6 +222,14 @@ contract DeployScript is Script {
             new CooldownSteps{salt: SALT}();
         }
 
+        // No constructor arguments either: the recipe names the bridge contract, whose address differs
+        // per chain. Only recipes naming a bridge step reach it, so joining the generation moves nothing.
+        address bridgeSteps = _create2(type(BridgeSteps).creationCode);
+        if (bridgeSteps.code.length == 0) {
+            vm.broadcast();
+            new BridgeSteps{salt: SALT}();
+        }
+
         // A ComposableCoW handler rather than a step: a recipe names it inside the params it registers.
         // Takes the executor because it checks a recipe against the drop it is asked about. Only
         // recipes that register it reach this address, so joining the generation moves no drop.
@@ -280,6 +290,7 @@ contract DeployScript is Script {
             paymentSteps: paymentSteps,
             convertSteps: convertSteps,
             cooldownSteps: cooldownSteps,
+            bridgeSteps: bridgeSteps,
             sellBalanceHandler: sellBalanceHandler,
             paymentHandler: paymentHandler,
             hookPaymentSteps: hookPaymentSteps,
@@ -312,6 +323,7 @@ contract DeployScript is Script {
         console.log("paymentSteps       ", d.paymentSteps);
         console.log("convertSteps       ", d.convertSteps);
         console.log("cooldownSteps      ", d.cooldownSteps);
+        console.log("bridgeSteps        ", d.bridgeSteps);
         console.log("sellBalanceHandler ", d.sellBalanceHandler);
         console.log("paymentHandler     ", d.paymentHandler);
         console.log("hookPaymentSteps   ", d.hookPaymentSteps);
@@ -347,6 +359,7 @@ contract DeployScript is Script {
         vm.serializeAddress(obj, "paymentSteps", d.paymentSteps);
         vm.serializeAddress(obj, "convertSteps", d.convertSteps);
         vm.serializeAddress(obj, "cooldownSteps", d.cooldownSteps);
+        vm.serializeAddress(obj, "bridgeSteps", d.bridgeSteps);
         vm.serializeAddress(obj, "sellBalanceHandler", d.sellBalanceHandler);
         vm.serializeAddress(obj, "paymentHandler", d.paymentHandler);
         vm.serializeAddress(obj, "hookPaymentSteps", d.hookPaymentSteps);

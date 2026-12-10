@@ -39,7 +39,9 @@ await walletClient.sendTransaction(tx)
 | `twapOnArrival(params)` | Template: split whatever lands here into parts and sell over time. One-shot. |
 | `stopLossOnArrival(params)` | Template: sell whatever lands here once a feed pair crosses a strike. One-shot, and self-driving — the watch tower polls the condition. |
 | `paymentRequest(params)` | Template: "pay me `buyAmount` of `buyToken`, in any token". Reusable. The recipe names no sell token; activate it with `buildActivatePaymentTx`. Takes the time guards only. |
-| `steps.*` | Build individual steps by hand: `presignSellAll`, `sellBalanceViaHook`, `paymentViaHook`, `presignSellAllAtOracle`, `twapFromBalance`, `stopLossFromBalance`, `payment`, `requireCallResult`, `requireMinBalance`, `requireTimeWindow`, `claimCooldown`, `wrapNative`, `approveMax`, `approveBalance`, `sweep`, and `raw` for anything else. |
+| `bridgeOnArrival(params)` | Template: send whatever lands here to another chain, through Across or CCTP. Reusable, so a refunded deposit is bridged again. |
+| `swapThenBridge(params)` | Two templates: a swap drop paying a bridge drop, or only the bridge drop when the sell token is already the bridged one. Returns `{ swap?, bridge, appDataDocuments }`. |
+| `steps.*` | Build individual steps by hand: `presignSellAll`, `sellBalanceViaHook`, `paymentViaHook`, `presignSellAllAtOracle`, `twapFromBalance`, `stopLossFromBalance`, `payment`, `requireCallResult`, `requireMinBalance`, `requireTimeWindow`, `claimCooldown`, `bridgeAcross`, `bridgeCctp`, `wrapNative`, `approveMax`, `approveBalance`, `sweep`, and `raw` for anything else. |
 | `describeRecipe(setupData, deployment)` | The inverse: committed bytes → named steps, decoded arguments, and warnings. See below. |
 
 `swapOnArrival({ activation: 'hook' })` swaps the pre-sign step for `sellBalanceViaHook`: the order is
@@ -52,6 +54,11 @@ guard, `once` or a cooldown; `compileRecipe` refuses the combination otherwise.
 
 `paymentRequest({ activation: 'hook' })` does the same for a payment: the recipe still names no sell
 token, and the order built by `buildHookPaymentOrder` names it.
+
+`swapThenBridge` sets the swap's `receiver` to the bridge drop and gives every order a post-hook that
+activates it, so the solver pays for the bridge as well. Register both drops with the keeper, the swap
+with `appDataDocuments`: it activates the bridge drop itself if a solver skips the hook. `bridgeCctp`
+burns on this chain, but someone still has to relay the mint on the destination chain.
 
 All three templates take the same optional guards (`minAmount`, `notBefore`, `notAfter`), and
 `swapOnArrival` takes an optional `oracle` which turns its `limitPrice` into a floor the feed may only
@@ -78,7 +85,9 @@ so asking a guard for `deployment.twapSteps` would misstate what moves that guar
 | `buildHookOrder({ deployment, owner, setupData, balance, now })` | For a `sellBalanceViaHook` recipe: the ERC-1271 order to post for a funded drop, deployed or not. Returns `{ payload, appDataDocument, orderUid, signature, order, drop }`; upload the document, then post the payload. |
 | `buildHookPaymentOrder({ deployment, owner, setupData, sellToken, balance, now })` | For a `paymentViaHook` recipe: the order selling the drop's whole balance of `sellToken` for at least the committed `buyAmount`. Its hook names the token, so the drop approves it. Throws for a payment already in `buyToken`, which needs no order. |
 | `hookNeeded({ strict, allowance, balance })` | Whether the next order must carry the activation hook: always when strict, otherwise until the drop's allowance to `COW_VAULT_RELAYER` covers the balance. Pass the answer as `hook` to either builder. |
-| `hookAppDataTemplate({ deployment, gasLimit? })` | The default appData template: a document holding only the activation hook. Pass your own `appDataTemplate` to the step to add a partner fee. |
+| `hookAppDataTemplate({ deployment, gasLimit?, postHooks? })` | The default appData template: a document holding the activation hook, and any post-hooks. Pass your own `appDataTemplate` to the step to add a partner fee. |
+| `postHookAppDataDocument(postHooks)` | The appData of an order with post-hooks and no pre-hook. Commit its hash as the step's `appData` and give the document to the keeper. |
+| `bridgeActivationHook({ deployment, owner, setupData, gasLimit? })` | The post-hook activating a bridge drop. `activate` is permissionless, so it needs no signature. |
 | `findSellBalanceOrders(deployment, setupData)` | The whole-balance sells a recipe registers, read from its committed bytes. |
 | `parseOrderPlacement(log, { chainId, settlement })` | Decode an `OrderPlacement` event into the order that was placed, with the owner taken from the field its scheme puts it in and the uid recomputed. |
 | `toOrderBookPayload(order)` | That order as a `POST /api/v1/orders` body, forwarding the scheme and signature the event carried. |

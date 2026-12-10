@@ -1,7 +1,8 @@
 # Bridging into a drop
 
 How money gets from another chain into a drop, and why there is a contract in the middle. For the
-design of drops themselves see [DESIGN.md](DESIGN.md).
+design of drops themselves see [DESIGN.md](DESIGN.md). For sending money out, see
+[Bridging out of a drop](#bridging-out-of-a-drop).
 
 A drop address is a hash commitment to a recipe, which means **it works as a destination before it
 exists as a contract**. You can send money to it and the recipe spends whatever turns up later.
@@ -147,3 +148,29 @@ payload, and `sendableTransaction()` is the only route from a quote to a wallet.
 **Recommendation: C, if atomic is worth keeping.** A contract holding other people's money in transit
 should have self-contained correctness. B is the fallback. Either way, promoting a bridge to `observed`
 should come from watching a real fill.
+
+## Bridging out of a drop
+
+`BridgeSteps` sends a drop's whole balance to another chain: `bridgeAcross` deposits into Across with
+a committed floor on what the relayer delivers, `bridgeCctp` burns USDC through CCTP v2. A recipe that
+bridges is a **bridge drop**, and `swapThenBridge` in the SDK puts a swap in front of one:
+
+```mermaid
+flowchart LR
+    F["Funds arrive"] --> S["Swap drop"]
+    S -->|"order, receiver = bridge drop<br/>post-hook: activate(bridge recipe)"| B["Bridge drop"]
+    B -->|"bridgeAcross / bridgeCctp"| D["Recipient,<br/>other chain"]
+    F2["Already the<br/>bridged token"] --> B
+```
+
+- **Only bridging.** When funds already arrive in the bridged token there is no swap drop, and the
+  bridge drop is the address to fund.
+- **The solver bridges.** The swap's orders carry `activate(owner, bridgeRecipe)` as a post-hook. It
+  is a fixed call, so it sits in the appData the swap recipe commits to, with no handler change.
+- **The keeper is the fallback.** A solver may skip a post-hook, leaving the tokens in the bridge drop.
+  Registered with the keeper, it is activated like any other drop.
+- **Refunds run again.** An Across deposit nobody fills by its deadline is refunded to the bridge drop,
+  which is reusable. Give it a `requireMinBalance` floor, or a balance too small to pay a relayer
+  goes round forever.
+- **CCTP is not automatic yet.** The burn happens in the drop; the mint on the destination chain needs
+  Circle's attestation relayed by someone. The keeper does not do that today.

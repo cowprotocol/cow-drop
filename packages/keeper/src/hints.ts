@@ -10,7 +10,7 @@ import type { WatchHints } from './types.js'
  * pin the poll set for the life of a registration — a drop stuck `blind` forever because the SDK that
  * first saw it could not name a step the current one can.
  */
-export const HINTS_VERSION = '5'
+export const HINTS_VERSION = '6'
 
 const ZERO: Address = '0x0000000000000000000000000000000000000000'
 
@@ -98,6 +98,14 @@ export function deriveHints(recipe: DropRecipeJson): WatchHints {
       case 'approveBalance':
       case 'approveMax':
         tokens.add(lower(step.token))
+        break
+
+      case 'bridgeAcross':
+        tokens.add(lower(step.inputToken))
+        break
+
+      case 'bridgeCctp':
+        tokens.add(lower(step.usdc))
         break
 
       case 'sweep':

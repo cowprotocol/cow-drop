@@ -87,6 +87,7 @@ the TWAP handler address did.
 | `TwapSteps` | vault relayer, ComposableCoW, TWAP handler, timestamp factory | `twapFromBalance(…)` |
 | `StopLossSteps` | vault relayer, ComposableCoW, StopLoss handler | `stopLossFromBalance(…)` |
 | `PaymentSteps` | settlement, vault relayer, `DropExecutor` | `presignPayment(…)`, plus the entry point `activatePayment(…)` |
+| `BridgeSteps` | — | `bridgeAcross(…)`, `bridgeCctp(…)` |
 
 - `requireMinBalance` / `requireTimeWindow` — revert unless enough has arrived, or outside an absolute
   window. `token = address(0)` guards the native balance; a `0` bound means unbounded.
@@ -116,6 +117,11 @@ the TWAP handler address did.
   token; the activator does, so the step sells the drop's whole balance of whichever token it is told
   for at least `buyAmount`, paid to `receiver`, as one pre-signed sell order. A payment in `buyToken`
   itself is forwarded with no order. See below for how the token gets in.
+
+- `bridgeAcross` / `bridgeCctp` — send the whole balance to another chain. The recipe names the
+  bridge contract, whose address differs per chain, so this contract takes no constructor arguments.
+  Across refunds an unfilled deposit to the drop, which runs again; CCTP's mint has to be relayed on
+  the destination chain by someone.
 
 A recipe may mix targets. `_amountFromBalance` and `_register` live in `lib/ComposableBase.sol`, which
 is what a second handler is built from. Events are emitted *from the drop*, since that is
