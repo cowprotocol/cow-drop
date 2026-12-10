@@ -546,7 +546,7 @@ export function bridgeInputToken(chainId: number, route: BridgeRoute): Address {
   return route.protocol === 'across' ? route.inputToken : cctpUsdc(chainId)
 }
 
-export interface BridgeOnArrivalParams {
+export interface BridgeOnArrivalParams extends RecipeGuards {
   chainId: number
   owner: Address
   salt?: Hex
@@ -563,7 +563,7 @@ export interface BridgeOnArrivalParams {
 export function bridgeOnArrival(params: BridgeOnArrivalParams): DropRecipeJson {
   const { route, chainId } = params
   const inputToken = bridgeInputToken(chainId, route)
-  const steps: DropRecipeJson['steps'] = balanceGuard(params, inputToken)
+  const steps: DropRecipeJson['steps'] = [...timeGuards(params), ...balanceGuard(params, inputToken)]
 
   steps.push(route.protocol === 'across' ? acrossStep(chainId, route) : cctpStep(chainId, route))
 
@@ -607,11 +607,13 @@ export function swapThenBridge(params: SwapThenBridgeParams): SwapThenBridge {
   const bridgedToken = bridgeInputToken(params.chainId, route)
   const same = params.sellToken.toLowerCase() === bridgedToken.toLowerCase()
 
+  // With nothing to swap, the bridge drop is the drop: it takes the name and the time guards too.
   const bridge = bridgeOnArrival({
     chainId: params.chainId,
     owner: params.owner,
     salt: params.salt,
     route,
+    ...(same ? { label: params.label, notBefore: params.notBefore, notAfter: params.notAfter } : {}),
     minAmount: bridgeMinAmount ?? (same ? params.minAmount : undefined),
   })
   if (same) return { bridge, appDataDocuments: [] }

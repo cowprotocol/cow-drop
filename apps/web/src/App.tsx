@@ -19,13 +19,14 @@ import {
   readAccount,
 } from './lib/chain.js'
 import { watchModalAccount } from './lib/wallet.js'
+import { noteBridgeDrop } from './lib/bridgeOut.js'
 import { TABS, parseRoute, routeHash } from './lib/route.js'
 import { saveDrop } from './lib/storage.js'
 import { useExternalRoute, useRoute, writeHash } from './lib/useRoute.js'
 import { AboutTab } from './tabs/AboutTab.js'
 import { BridgeTab } from './tabs/BridgeTab.js'
 import { DropsTab } from './tabs/DropsTab.js'
-import { RecipesTab } from './tabs/RecipesTab.js'
+import { RecipesTab, type OnBench } from './tabs/RecipesTab.js'
 import { RecoverTab } from './tabs/RecoverTab.js'
 import { ShareTab } from './tabs/ShareTab.js'
 import { SdkTab } from './tabs/SdkTab.js'
@@ -50,9 +51,12 @@ export function App() {
    * `replaceState` the default form over a recipe someone shared — irrecoverably, since replace leaves
    * nothing for Back to return to and the payload is gone from the address bar before it can be copied.
    */
-  const [imported, setImported] = useState<DropRecipeJson | null>(
-    () => parseRoute(window.location.hash).recipe,
-  )
+  const [imported, setImported] = useState<DropRecipeJson | null>(() => {
+    const initial = parseRoute(window.location.hash)
+    // Noted before the builder reads `imported`, so a swap recipe finds the bridge drop it pays.
+    noteBridgeDrop(initial.companion)
+    return initial.recipe
+  })
   /**
    * Bumped whenever a drop is written, so both consumers re-read.
    *
@@ -96,7 +100,7 @@ export function App() {
    * The recipe rides along with the address because the header's Share link *is* the recipe — an
    * address on its own is a page nobody can do anything with.
    */
-  const [drop, setDrop] = useState<{ address: Address; recipe: DropRecipeJson } | null>(null)
+  const [drop, setDrop] = useState<OnBench | null>(null)
 
   /**
    * Follow the wallet's account, so locking it does not leave a stale one on screen.
@@ -134,6 +138,7 @@ export function App() {
     // the builder as well, so "Change it" on the Bridge tab lands on the recipe you were funding
     // rather than on an empty form.
     if (next.tab === 'bridge') setBridgeRecipe(next.recipe)
+    noteBridgeDrop(next.companion)
     setImported(next.recipe)
   })
 
@@ -257,6 +262,8 @@ export function App() {
               revision={dropsRevision}
               onRemember={() => {
                 saveDrop({ address: drop.address, recipe: drop.recipe })
+                // The bridge drop it pays, without which its proceeds could sit there unreachable.
+                if (drop.bridge) saveDrop(drop.bridge)
                 /*
                  * Announce it, or nothing re-reads. Saving from here is a real save — the same one
                  * the Drops tab lists and the switcher above offers — and without this the drop you

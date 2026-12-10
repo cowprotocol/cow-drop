@@ -199,4 +199,17 @@ describe('swapThenBridge', () => {
     expect(result.appDataDocuments).toEqual([])
     expect(result.bridge.steps[0]).toEqual({ type: 'requireMinBalance', token: USDC, minAmount: '50000000' })
   })
+
+  it('gives an only-bridging drop the name and time guards, and leaves them to the swap otherwise', () => {
+    const guards = { label: 'to base', notAfter: 1_900_000_000n }
+    const only = swapThenBridge({ ...params, ...guards, sellToken: USDC }).bridge
+    expect(only.label).toBe('to base')
+    expect(only.steps[0]).toEqual({ type: 'requireTimeWindow', notBefore: undefined, notAfter: '1900000000' })
+
+    const both = swapThenBridge({ ...params, ...guards })
+    expect(both.swap!.label).toBe('to base')
+    expect(both.swap!.steps[0]!.type).toBe('requireTimeWindow')
+    expect(both.bridge.label).not.toBe('to base')
+    expect(both.bridge.steps.some((step) => step.type === 'requireTimeWindow')).toBe(false)
+  })
 })

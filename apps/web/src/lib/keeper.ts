@@ -186,6 +186,8 @@ export async function keeperConvertHaircutBps(chainId?: number): Promise<number 
 export async function registerWithKeeper(params: {
   recipe: DropRecipeJson
   address: Address
+  /** appData the recipe commits to beyond the default, such as a post-hook that bridges. */
+  appDataDocuments?: readonly string[]
 }): Promise<KeeperDrop> {
   // The recipe's chain, not the wallet's: a bridged drop is registered with the keeper watching the
   // chain it will land on, which is the whole reason `keeperUrl` takes one.
@@ -199,7 +201,7 @@ export async function registerWithKeeper(params: {
     body: JSON.stringify({
       recipe: params.recipe,
       address: params.address,
-      appData: [COW_DROP_APP_DATA_DOCUMENT],
+      appData: [COW_DROP_APP_DATA_DOCUMENT, ...(params.appDataDocuments ?? [])],
     }),
   })
 

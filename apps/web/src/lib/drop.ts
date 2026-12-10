@@ -18,7 +18,7 @@ import {
   type DropRecipeJson,
 } from '@cowprotocol/cow-drop-sdk'
 import type { OrderCreation } from '@cowprotocol/cow-sdk'
-import { encodeFunctionData, type Address, type Hex, type TransactionReceipt } from 'viem'
+import { encodeFunctionData, keccak256, toBytes, type Address, type Hex, type TransactionReceipt } from 'viem'
 
 import {
   describeOrderBookError,
@@ -125,6 +125,12 @@ export async function readMissingContracts(chainId: number): Promise<string[]> {
   )
 }
 
+/** Whether a chain lacks `BridgeSteps`, which only a bridge recipe needs and no chain waits for. */
+export async function readMissingBridgeSteps(chainId: number): Promise<string[]> {
+  const address = getDeployment(chainId).bridgeSteps
+  return address ? readMissing(chainId, [{ name: 'BridgeSteps', address }]) : ['BridgeSteps']
+}
+
 /**
  * The same question narrowed to one recipe: the core contracts, plus exactly the contracts this
  * recipe delegatecalls into.
@@ -138,6 +144,8 @@ export async function readMissingContracts(chainId: number): Promise<string[]> {
 export async function readMissingForRecipe(compiled: CompiledRecipe): Promise<string[]> {
   const deployment = compiled.deployment
   const named = new Map(STEP_CONTRACTS.map((contract) => [contract.at(deployment).toLowerCase(), contract.name]))
+  // Named here but not in `STEP_CONTRACTS`: only a bridge drop needs it, so no chain waits for it.
+  if (deployment.bridgeSteps) named.set(deployment.bridgeSteps.toLowerCase(), 'BridgeSteps')
 
   const targets = new Map<string, string>()
   for (const call of compiled.recipe.calls) {
@@ -205,11 +213,18 @@ export interface DropStatus {
  * Everything the drop panel shows about one address: whether it exists yet, what it is missing, and
  * what has arrived. Read uncached, so Refresh means refresh.
  */
-export async function readDropStatus(compiled: CompiledRecipe, sellToken: Address): Promise<DropStatus> {
+export async function readDropStatus(
+  compiled: CompiledRecipe,
+  sellToken: Address,
+  /** The bridge drop this one pays: the swap is no use if that cannot run. */
+  bridge?: CompiledRecipe,
+): Promise<DropStatus> {
   const client = getPublicClient(compiled.deployment.chainId)
   const [code, missing, balance, nativeBalance] = await Promise.all([
     client.getCode({ address: compiled.address }),
-    readMissingForRecipe(compiled),
+    Promise.all([readMissingForRecipe(compiled), bridge ? readMissingForRecipe(bridge) : []]).then(
+      ([own, bridged]) => [...new Set([...own, ...bridged])],
+    ),
     client
       .readContract({ address: sellToken, abi: ERC20_ABI, functionName: 'balanceOf', args: [compiled.address] })
       .catch(() => 0n),
@@ -399,6 +414,8 @@ export async function postHookOrder(params: {
   recipe: DropRecipeJson
   balance: bigint
   sellToken?: Address
+  /** The appData a follow-up order commits to, when it is not one the order book already knows. */
+  appDataDocuments?: readonly string[]
 }): Promise<string> {
   const compiled = compileRecipe(params.recipe)
   const base = {
@@ -437,10 +454,25 @@ export async function postHookOrder(params: {
     if (built.appDataDocument !== undefined) {
       await orderBook.uploadAppData(built.order.appData, built.appDataDocument)
     }
+    await uploadAppDataDocuments(compiled.deployment.chainId, params.appDataDocuments)
     return await orderBook.sendOrder(built.payload as unknown as OrderCreation)
   } catch (cause) {
     if (orderBookErrorType(cause) === 'DuplicatedOrder') return built.orderUid
     throw new Error(describeOrderBookError(cause), { cause })
+  }
+}
+
+/**
+ * Tell the order book what an appData hash stands for, such as a swap's post-hook that activates its
+ * bridge drop. It refuses an order whose hash it has never seen.
+ */
+async function uploadAppDataDocuments(chainId: number, documents: readonly string[] | undefined): Promise<void> {
+  for (const document of documents ?? []) {
+    try {
+      await getOrderBookApi(chainId).uploadAppData(keccak256(toBytes(document)), document)
+    } catch (cause) {
+      throw new Error(describeOrderBookError(cause), { cause })
+    }
   }
 }
 
@@ -461,8 +493,11 @@ export async function postPlacedOrders(
   drop: Address,
   chainId: number,
   settlement: Address,
+  /** The appData the orders commit to, when it is not one the order book already knows. */
+  appDataDocuments?: readonly string[],
 ): Promise<string[]> {
   const posted: string[] = []
+  await uploadAppDataDocuments(chainId, appDataDocuments)
 
   for (const log of receipt.logs) {
     if (log.address.toLowerCase() !== drop.toLowerCase()) continue
