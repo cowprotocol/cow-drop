@@ -158,11 +158,11 @@ export type DropStepJson =
       outputToken: Address
       destinationChainId: number | string
       recipient: Address
-      /** The least output per unit of input: 0.995 caps the bridge's cut at 0.5%. */
+      /** What `recipient` gets per unit of input; the relayer keeps the rest: 0.999 pays it 0.1%. */
       limitPrice: LimitPriceJson
       fillDeadlineSeconds?: number | string
     }
-  /** Burn the whole USDC balance through CCTP v2, minted to `recipient` once someone relays it. */
+  /** Burn the whole USDC balance through CCTP v2. `maxForwardFee` pays Circle to submit the mint. */
   | {
       type: 'bridgeCctp'
       tokenMessenger: Address
@@ -170,6 +170,7 @@ export type DropStepJson =
       destinationDomain: number | string
       recipient: Address
       maxFeeBps?: number | string
+      maxForwardFee?: number | string
       minFinalityThreshold?: number | string
     }
   | { type: 'approveMax'; token: Address; spender: Address; allowFailure?: boolean }
@@ -523,6 +524,7 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
         destinationDomain: Number(step.destinationDomain),
         recipient: step.recipient,
         maxFeeBps: step.maxFeeBps === undefined ? undefined : BigInt(step.maxFeeBps),
+        maxForwardFee: step.maxForwardFee === undefined ? undefined : BigInt(step.maxForwardFee),
         minFinalityThreshold: step.minFinalityThreshold === undefined ? undefined : Number(step.minFinalityThreshold),
       })
     case 'sweep':

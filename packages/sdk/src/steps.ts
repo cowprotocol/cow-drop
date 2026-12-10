@@ -195,7 +195,7 @@ export interface BridgeAcrossParams {
   destinationChainId: bigint
   /** Explicit, because the owner's address here may be nobody's there: a Safe, say. */
   recipient: Address
-  /** The least `outputToken` per `inputToken` the relayer may deliver: 0.995 caps its cut at 0.5%. */
+  /** The `outputToken` per `inputToken` the recipient gets; the relayer keeps the rest. */
   limitPrice: LimitPriceFraction
   /** Defaults to Across's maximum, which leaves time for a slow fill before a refund. */
   fillDeadlineSeconds?: bigint
@@ -206,8 +206,13 @@ export interface BridgeCctpParams {
   usdc: Address
   destinationDomain: number
   recipient: Address
-  /** Caps a fast transfer's fee. Defaults to zero. */
+  /** Circle's fast fee, in bps of the balance. Required for a fast transfer, refused for a standard one. */
   maxFeeBps?: bigint
+  /**
+   * In USDC base units, paid to Circle to submit the mint on the destination chain. Circle keeps all of
+   * it, so set it near its quote. Zero, the default, asks nobody to: someone has to relay it.
+   */
+  maxForwardFee?: bigint
   /** `CCTP_FAST` or `CCTP_STANDARD`, the default. */
   minFinalityThreshold?: number
 }
@@ -806,8 +811,8 @@ export const steps = {
   /**
    * Burn the drop's whole USDC balance through CCTP v2, minted to `recipient` on another chain.
    *
-   * **The mint is not automatic**: someone has to relay Circle's attestation to the destination chain.
-   * Anyone can, and until they do the USDC is burned here and not yet minted there.
+   * **Without `maxForwardFee` the mint is not automatic**: someone has to relay Circle's attestation to
+   * the destination chain. Anyone can, and until they do the USDC is burned here and not yet minted there.
    */
   bridgeCctp(deployment: Pick<DropDeployment, 'bridgeSteps' | 'chainId'>, params: BridgeCctpParams): DropCall {
     const bridgeSteps = requireBridgeSteps(deployment)
@@ -817,16 +822,35 @@ export const steps = {
     }
     const maxFeeBps = params.maxFeeBps ?? 0n
     if (maxFeeBps < 0n || maxFeeBps >= 10_000n) throw new Error('maxFeeBps must be below 10000')
+    const maxForwardFee = params.maxForwardFee ?? 0n
+    if (maxForwardFee < 0n) throw new Error('maxForwardFee must not be negative')
     const threshold = params.minFinalityThreshold ?? CCTP_STANDARD
     if (threshold !== CCTP_FAST && threshold !== CCTP_STANDARD) {
       throw new Error(`minFinalityThreshold must be ${CCTP_FAST} (fast) or ${CCTP_STANDARD} (standard)`)
+    }
+    // Below Circle's fast fee a fast transfer is quietly made standard; above zero on a standard one,
+    // the bps would only add to a forwarding cap Circle keeps whole.
+    if ((threshold === CCTP_FAST) !== (maxFeeBps > 0n)) {
+      throw new Error(
+        threshold === CCTP_FAST
+          ? 'a fast transfer needs maxFeeBps, or Circle makes it standard'
+          : 'maxFeeBps only pays for a fast transfer; a standard one charges none',
+      )
     }
     return stepCall(
       bridgeSteps,
       encodeFunctionData({
         abi: BRIDGE_STEPS_ABI,
         functionName: 'bridgeCctp',
-        args: [params.tokenMessenger, params.usdc, params.destinationDomain, params.recipient, maxFeeBps, threshold],
+        args: [
+          params.tokenMessenger,
+          params.usdc,
+          params.destinationDomain,
+          params.recipient,
+          maxFeeBps,
+          maxForwardFee,
+          threshold,
+        ],
       }),
     )
   },

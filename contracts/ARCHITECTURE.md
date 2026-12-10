@@ -120,8 +120,8 @@ the TWAP handler address did.
 
 - `bridgeAcross` / `bridgeCctp` — send the whole balance to another chain. The recipe names the
   bridge contract, whose address differs per chain, so this contract takes no constructor arguments.
-  Across refunds an unfilled deposit to the drop, which runs again; CCTP's mint has to be relayed on
-  the destination chain by someone.
+  Across refunds an unfilled deposit to the drop, which runs again. CCTP's mint is submitted by
+  Circle's Forwarding Service when the recipe pays a `maxForwardFee`, and otherwise by anyone.
 
 A recipe may mix targets. `_amountFromBalance` and `_register` live in `lib/ComposableBase.sol`, which
 is what a second handler is built from. Events are emitted *from the drop*, since that is

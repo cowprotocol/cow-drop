@@ -70,6 +70,34 @@ contract BridgeMainnetForkTest is Test {
         bridges = new BridgeSteps();
     }
 
+    function _cctpRecipe(uint256 maxForwardFee) internal view returns (bytes memory) {
+        Call[] memory calls = new Call[](1);
+        calls[0] = Call({
+            target: address(bridges),
+            value: 0,
+            callData: abi.encodeCall(
+                BridgeSteps.bridgeCctp,
+                (address(TOKEN_MESSENGER), USDC, BASE_CCTP_DOMAIN, recipient, 0, maxForwardFee, 2000)
+            ),
+            allowFailure: false,
+            isDelegateCall: true
+        });
+        return abi.encode(DropExecutor.Recipe({label: "cctp", salt: bytes32(0), once: false, calls: calls}));
+    }
+
+    /// @dev The fee cap and hook data of the one `DepositForBurn` the messenger emitted.
+    function _burnTerms(Vm.Log[] memory logs) internal pure returns (uint256 maxFee, bytes memory hookData) {
+        bytes32 topic =
+            keccak256("DepositForBurn(address,uint256,address,bytes32,uint32,bytes32,bytes32,uint256,uint32,bytes)");
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].topics[0] != topic) continue;
+            (,,,,, maxFee, hookData) =
+                abi.decode(logs[i].data, (uint256, bytes32, uint32, bytes32, bytes32, uint256, bytes));
+            return (maxFee, hookData);
+        }
+        revert("no DepositForBurn");
+    }
+
     function _bridgeRecipe() internal view returns (bytes memory) {
         Call[] memory calls = new Call[](1);
         calls[0] = Call({
@@ -99,26 +127,33 @@ contract BridgeMainnetForkTest is Test {
     }
 
     function test_fork_cctpBurnsTheWholeBalance() external {
-        Call[] memory calls = new Call[](1);
-        calls[0] = Call({
-            target: address(bridges),
-            value: 0,
-            callData: abi.encodeCall(
-                BridgeSteps.bridgeCctp, (address(TOKEN_MESSENGER), USDC, BASE_CCTP_DOMAIN, recipient, 0, 2000)
-            ),
-            allowFailure: false,
-            isDelegateCall: true
-        });
-        bytes memory recipe =
-            abi.encode(DropExecutor.Recipe({label: "cctp", salt: bytes32(0), once: false, calls: calls}));
+        bytes memory recipe = _cctpRecipe(0);
         address drop = EXECUTOR.dropOf(owner, recipe);
         deal(USDC, drop, 1_000e6);
         uint256 supply = ITotalSupply(USDC).totalSupply();
+        vm.recordLogs();
 
         EXECUTOR.activate(owner, recipe);
 
         assertEq(IERC20Like(USDC).balanceOf(drop), 0, "balance left in the drop");
         assertEq(ITotalSupply(USDC).totalSupply(), supply - 1_000e6, "not burned");
+        (uint256 maxFee, bytes memory hookData) = _burnTerms(vm.getRecordedLogs());
+        assertEq(maxFee, 0);
+        assertEq(hookData, "", "asked Circle to forward");
+    }
+
+    function test_fork_cctpAsksCircleToForward() external {
+        bytes memory recipe = _cctpRecipe(0.1e6);
+        address drop = EXECUTOR.dropOf(owner, recipe);
+        deal(USDC, drop, 1_000e6);
+        vm.recordLogs();
+
+        EXECUTOR.activate(owner, recipe);
+
+        assertEq(IERC20Like(USDC).balanceOf(drop), 0, "balance left in the drop");
+        (uint256 maxFee, bytes memory hookData) = _burnTerms(vm.getRecordedLogs());
+        assertEq(maxFee, 0.1e6);
+        assertEq(hookData, hex"636374702d666f72776172640000000000000000000000000000000000000000");
     }
 
     /// @dev Swap then bridge with no new handler: the swap drop's order pays the bridge drop, and its

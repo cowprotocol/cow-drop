@@ -20,14 +20,17 @@ contract BridgeSteps {
     /// @notice `address(0)` as the destination recipient.
     error InvalidRecipient();
 
-    /// @notice A CCTP fee cap of 100% or more, which CCTP refuses anyway.
+    /// @notice CCTP fee caps that would take the whole balance, which CCTP refuses anyway.
     error FeeTooHigh();
+
+    /// @dev Asks Circle's Forwarding Service to submit the mint: "cctp-forward", version 0, no data.
+    bytes private constant CCTP_FORWARD = hex"636374702d666f72776172640000000000000000000000000000000000000000";
 
     /// @notice Deposit the whole balance of `inputToken` into Across, paid to `recipient` on
     ///         `destinationChainId` in `outputToken`.
-    /// @dev The relayer must deliver at least `balance * outputNumerator / outputDenominator`; the rest
-    ///      is the most the bridge may keep. Unfilled by `fillDeadlineSeconds`, Across refunds the drop,
-    ///      which can then run again.
+    /// @dev The recipient gets exactly `balance * outputNumerator / outputDenominator` and the relayer
+    ///      keeps the rest: the ratio is the fee paid, not a cap. Unfilled by `fillDeadlineSeconds`,
+    ///      Across refunds the drop, which can then run again.
     function bridgeAcross(
         address spokePool,
         address inputToken,
@@ -62,31 +65,36 @@ contract BridgeSteps {
 
     /// @notice Burn the whole balance of `usdc` through CCTP v2, minted to `recipient` in
     ///         `destinationDomain`.
-    /// @dev The mint still has to be relayed on the destination chain, by anyone. `maxFeeBps` caps a
-    ///      fast transfer's fee (`minFinalityThreshold` 1000); a standard one (2000) charges none.
+    /// @dev Circle gets one cap, `balance * maxFeeBps / 10_000 + maxForwardFee`: the first part pays a
+    ///      fast transfer (`minFinalityThreshold` 1000), the second asks Circle to submit the mint. With
+    ///      the second, Circle keeps the whole cap; at zero nobody is asked to mint, and anyone may.
     function bridgeCctp(
         address tokenMessenger,
         address usdc,
         uint32 destinationDomain,
         address recipient,
         uint256 maxFeeBps,
+        uint256 maxForwardFee,
         uint32 minFinalityThreshold
     ) external {
         if (recipient == address(0)) revert InvalidRecipient();
         if (maxFeeBps >= 10_000) revert FeeTooHigh();
         uint256 balance = _wholeBalance(usdc);
+        uint256 maxFee = (balance * maxFeeBps) / 10_000 + maxForwardFee;
+        if (maxFee >= balance) revert FeeTooHigh();
+        bytes32 mintRecipient = bytes32(uint256(uint160(recipient)));
 
         IERC20(usdc).forceApprove(tokenMessenger, balance);
-        ICctpTokenMessengerV2(tokenMessenger)
-            .depositForBurn(
-                balance,
-                destinationDomain,
-                bytes32(uint256(uint160(recipient))),
-                usdc,
-                bytes32(0),
-                (balance * maxFeeBps) / 10_000,
-                minFinalityThreshold
+        ICctpTokenMessengerV2 messenger = ICctpTokenMessengerV2(tokenMessenger);
+        if (maxForwardFee == 0) {
+            messenger.depositForBurn(
+                balance, destinationDomain, mintRecipient, usdc, bytes32(0), maxFee, minFinalityThreshold
             );
+        } else {
+            messenger.depositForBurnWithHook(
+                balance, destinationDomain, mintRecipient, usdc, bytes32(0), maxFee, minFinalityThreshold, CCTP_FORWARD
+            );
+        }
     }
 
     function _wholeBalance(address token) private view returns (uint256 balance) {

@@ -43,7 +43,7 @@ generate` pick the new directory up — it reads every `gen*/` and emits them al
 | `SellBalanceHandler` | `0x61CBDa9a385a57fb684C5789A9276Eefc2CFcC3D` | live on Gnosis and Ethereum | new |
 | `PaymentHandler` | `0x7f14b1C0473771c234Ba07dC68b8c6C74912540E` | live on Gnosis and Ethereum | new |
 | `HookPaymentSteps` | `0x640F2f235610FfE0832eD65524AbA1768496f457` | live on Gnosis and Ethereum | new |
-| `BridgeSteps` | `0x4b53415E9991760C58fc73e653ED01045A876E96` | not yet deployed | new |
+| `BridgeSteps` | `0x045ffB474f1F596189CADA6aBdd4a7B62579A4B0` | not yet deployed | new |
 | `CowOrderPoster` | `0xeaCcAf23D2446208633c122dcC6a6Ab9fD62BA38` | live on Gnosis and Ethereum | **moved** |
 | `DropBungeeReceiver` | `0xbF4B4b7Ab60A2435177753ae32E2619627DC7e3C` | live on Gnosis and Ethereum | new |
 | `DropExecutor` | `0xB61071638BE341F8959492838899907FDA1dA817` | live on Gnosis and Ethereum | same |

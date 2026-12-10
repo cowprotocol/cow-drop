@@ -321,6 +321,23 @@ contract MockTokenMessenger {
     bytes32 public mintRecipient;
     uint256 public maxFee;
     uint32 public minFinalityThreshold;
+    bytes public hookData;
+
+    function depositForBurnWithHook(
+        uint256 amount_,
+        uint32 destinationDomain_,
+        bytes32 mintRecipient_,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee_,
+        uint32 minFinalityThreshold_,
+        bytes calldata hookData_
+    ) external {
+        hookData = hookData_;
+        depositForBurn(
+            amount_, destinationDomain_, mintRecipient_, burnToken, destinationCaller, maxFee_, minFinalityThreshold_
+        );
+    }
 
     function depositForBurn(
         uint256 amount_,
@@ -330,7 +347,7 @@ contract MockTokenMessenger {
         bytes32,
         uint256 maxFee_,
         uint32 minFinalityThreshold_
-    ) external {
+    ) public {
         IMockPullable(burnToken).transferFrom(msg.sender, address(this), amount_);
         amount = amount_;
         destinationDomain = destinationDomain_;

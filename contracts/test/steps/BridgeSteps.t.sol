@@ -42,12 +42,13 @@ contract BridgeStepsTest is StepsBase {
         );
     }
 
-    function _cctpRecipe(uint256 maxFeeBps) internal view returns (bytes memory) {
+    function _cctpRecipe(uint256 maxFeeBps, uint256 maxForwardFee) internal view returns (bytes memory) {
         return _recipe(
             "cctp",
             address(bridges),
             abi.encodeCall(
-                BridgeSteps.bridgeCctp, (address(messenger), address(sellToken), 6, recipient, maxFeeBps, 1000)
+                BridgeSteps.bridgeCctp,
+                (address(messenger), address(sellToken), 6, recipient, maxFeeBps, maxForwardFee, 1000)
             )
         );
     }
@@ -106,7 +107,7 @@ contract BridgeStepsTest is StepsBase {
     }
 
     function test_bridgeCctp_burnsWhateverArrived() external {
-        bytes memory recipe = _cctpRecipe(5);
+        bytes memory recipe = _cctpRecipe(5, 0);
         address drop = executor.dropOf(owner, recipe);
         sellToken.mint(drop, 2_000e6);
 
@@ -118,12 +119,36 @@ contract BridgeStepsTest is StepsBase {
         assertEq(messenger.mintRecipient(), bytes32(uint256(uint160(recipient))));
         assertEq(messenger.destinationDomain(), 6);
         assertEq(messenger.minFinalityThreshold(), 1000);
+        assertEq(messenger.hookData(), "", "asked Circle to forward with no fee for it");
+    }
+
+    function test_bridgeCctp_asksCircleToForwardForAFlatFee() external {
+        bytes memory recipe = _cctpRecipe(5, 0.1e6);
+        sellToken.mint(executor.dropOf(owner, recipe), 2_000e6);
+
+        executor.activate(owner, recipe);
+
+        assertEq(messenger.amount(), 2_000e6);
+        assertEq(messenger.maxFee(), 1e6 + 0.1e6, "forwarding fee not added to the cap");
+        assertEq(messenger.hookData(), bytes.concat(bytes12("cctp-forward"), bytes20(0)));
     }
 
     function test_bridgeCctp_refusesAWholeBalanceFee() external {
-        bytes memory recipe = _cctpRecipe(10_000);
+        bytes memory recipe = _cctpRecipe(10_000, 0);
         sellToken.mint(executor.dropOf(owner, recipe), 1e6);
         vm.expectRevert(BridgeSteps.FeeTooHigh.selector);
         executor.activate(owner, recipe);
+    }
+
+    function test_bridgeCctp_waitsForMoreThanTheForwardingFee() external {
+        bytes memory recipe = _cctpRecipe(0, 0.1e6);
+        address drop = executor.dropOf(owner, recipe);
+        sellToken.mint(drop, 0.1e6);
+        vm.expectRevert(BridgeSteps.FeeTooHigh.selector);
+        executor.activate(owner, recipe);
+
+        sellToken.mint(drop, 1e6);
+        executor.activate(owner, recipe);
+        assertEq(messenger.amount(), 1.1e6);
     }
 }

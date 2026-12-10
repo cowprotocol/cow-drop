@@ -81,10 +81,38 @@ describe('bridgeCctp', () => {
     })
     const decoded = decodeFunctionData({ abi: BRIDGE_STEPS_ABI, data: compileRecipe(json).recipe.calls[0]!.callData })
     expect(decoded.functionName).toBe('bridgeCctp')
-    expect(decoded.args).toEqual([CCTP_TOKEN_MESSENGER, CCTP_CHAINS[42161]!.usdc, 6, RECIPIENT, 0n, 2000])
+    expect(decoded.args).toEqual([CCTP_TOKEN_MESSENGER, CCTP_CHAINS[42161]!.usdc, 6, RECIPIENT, 0n, 0n, 2000])
   })
 
-  it('refuses a 100% fee cap and an unknown finality', () => {
+  it('pays Circle to forward the mint when given a forwarding fee', () => {
+    const json = bridgeOnArrival({
+      chainId: 42161,
+      owner: OWNER,
+      route: { protocol: 'cctp', destinationChainId: 8453, recipient: RECIPIENT, maxForwardFee: 100_000n },
+    })
+    const decoded = decodeFunctionData({ abi: BRIDGE_STEPS_ABI, data: compileRecipe(json).recipe.calls[0]!.callData })
+    expect(decoded.args.slice(4)).toEqual([0n, 100_000n, 2000])
+  })
+
+  it('takes a fast transfer with its fee cap', () => {
+    const json = bridgeOnArrival({
+      chainId: 1,
+      owner: OWNER,
+      route: { protocol: 'cctp', destinationChainId: 8453, recipient: RECIPIENT, fast: true, maxFeeBps: 2 },
+    })
+    const decoded = decodeFunctionData({ abi: BRIDGE_STEPS_ABI, data: compileRecipe(json).recipe.calls[0]!.callData })
+    expect(decoded.args.slice(4)).toEqual([2n, 0n, 1000])
+  })
+
+  it('refuses a fast transfer without a fee cap, and a fee cap on a standard one', () => {
+    const route = { protocol: 'cctp', destinationChainId: 8453, recipient: RECIPIENT } as const
+    const fast = bridgeOnArrival({ chainId: 1, owner: OWNER, route: { ...route, fast: true } })
+    expect(() => compileRecipe(fast)).toThrow(/fast transfer needs maxFeeBps/)
+    const standard = bridgeOnArrival({ chainId: 1, owner: OWNER, route: { ...route, maxFeeBps: 2 } })
+    expect(() => compileRecipe(standard)).toThrow(/only pays for a fast transfer/)
+  })
+
+  it('refuses a 100% fee cap, a negative forwarding fee and an unknown finality', () => {
     const cctp = (overrides: Record<string, unknown>) =>
       recipeOf({
         type: 'bridgeCctp',
@@ -94,7 +122,8 @@ describe('bridgeCctp', () => {
         recipient: RECIPIENT,
         ...overrides,
       })
-    expect(() => compileRecipe(cctp({ maxFeeBps: 10_000 }))).toThrow(/maxFeeBps/)
+    expect(() => compileRecipe(cctp({ maxFeeBps: 10_000, minFinalityThreshold: 1000 }))).toThrow(/below 10000/)
+    expect(() => compileRecipe(cctp({ maxForwardFee: '-1' }))).toThrow(/maxForwardFee/)
     expect(() => compileRecipe(cctp({ minFinalityThreshold: 1500 }))).toThrow(/minFinalityThreshold/)
   })
 })

@@ -2344,6 +2344,11 @@ export const BRIDGE_STEPS_ABI = [
         "internalType": "uint256"
       },
       {
+        "name": "maxForwardFee",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
         "name": "minFinalityThreshold",
         "type": "uint32",
         "internalType": "uint32"

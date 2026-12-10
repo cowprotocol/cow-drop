@@ -151,8 +151,8 @@ should come from watching a real fill.
 
 ## Bridging out of a drop
 
-`BridgeSteps` sends a drop's whole balance to another chain: `bridgeAcross` deposits into Across with
-a committed floor on what the relayer delivers, `bridgeCctp` burns USDC through CCTP v2. A recipe that
+`BridgeSteps` sends a drop's whole balance to another chain: `bridgeAcross` deposits into Across for
+a committed share of it on the other side, `bridgeCctp` burns USDC through CCTP v2. A recipe that
 bridges is a **bridge drop**, and `swapThenBridge` in the SDK puts a swap in front of one:
 
 ```mermaid
@@ -169,8 +169,16 @@ flowchart LR
   is a fixed call, so it sits in the appData the swap recipe commits to, with no handler change.
 - **The keeper is the fallback.** A solver may skip a post-hook, leaving the tokens in the bridge drop.
   Registered with the keeper, it is activated like any other drop.
+- **Across's ratio is the fee.** The relayer delivers exactly the committed share and keeps the rest:
+  0.999 pays 0.1% on every transfer, while Across quoted about 0.01–0.02% on 2026-12-10. Too tight,
+  and nobody fills it.
 - **Refunds run again.** An Across deposit nobody fills by its deadline is refunded to the bridge drop,
   which is reusable. Give it a `requireMinBalance` floor, or a balance too small to pay a relayer
   goes round forever.
-- **CCTP is not automatic yet.** The burn happens in the drop; the mint on the destination chain needs
-  Circle's attestation relayed by someone. The keeper does not do that today.
+- **CCTP's mint is paid for, or relayed.** With `maxForwardFee`, Circle's Forwarding Service submits
+  the mint and keeps the whole cap, spending what gas does not need as a priority fee. Both fees come
+  from `https://iris-api.circle.com/v2/burn/USDC/fees/{source}/{destination}?forward=true`:
+  `forwardFee` for `maxForwardFee` (about 0.05 USDC into an L2 and 0.94 into Ethereum on 2026-12-10),
+  and `minimumFee` at threshold 1000 for a fast transfer's `maxFeeBps`. Set the drop's
+  `requireMinBalance` well above the cap: below it the step waits for more. At zero, anyone may relay
+  the mint with `receiveMessage` and the public attestation; the keeper does not do that today.

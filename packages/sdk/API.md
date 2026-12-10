@@ -58,7 +58,8 @@ token, and the order built by `buildHookPaymentOrder` names it.
 `swapThenBridge` sets the swap's `receiver` to the bridge drop and gives every order a post-hook that
 activates it, so the solver pays for the bridge as well. Register both drops with the keeper, the swap
 with `appDataDocuments`: it activates the bridge drop itself if a solver skips the hook. `bridgeCctp`
-burns on this chain, but someone still has to relay the mint on the destination chain.
+burns on this chain; give it `maxForwardFee` to pay Circle to mint on the other, or relay the mint
+yourself. A fast transfer also needs `maxFeeBps`; Circle receives the two as one cap. See [docs/BRIDGING.md](../../docs/BRIDGING.md#bridging-out-of-a-drop).
 
 All three templates take the same optional guards (`minAmount`, `notBefore`, `notAfter`), and
 `swapOnArrival` takes an optional `oracle` which turns its `limitPrice` into a floor the feed may only

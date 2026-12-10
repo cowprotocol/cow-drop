@@ -552,18 +552,20 @@ export type BridgeRoute =
       outputToken: Address
       destinationChainId: number
       recipient: Address
-      /** The least output per unit of input: `{ price: '0.995', … }` caps the relayer's cut at 0.5%. */
+      /** What `recipient` gets per unit of input: `{ price: '0.999', … }` pays the relayer 0.1%. */
       limitPrice: LimitPriceJson
       fillDeadlineSeconds?: number
     }
   | {
-      /** USDC only. Someone has to relay the mint on the destination chain. */
+      /** USDC only. */
       protocol: 'cctp'
       destinationChainId: number
       recipient: Address
-      /** Attest before finality, for a fee capped by `maxFeeBps`. */
+      /** Attest before finality. Needs `maxFeeBps` covering Circle's fast fee. */
       fast?: boolean
       maxFeeBps?: number
+      /** Pay Circle up to this much USDC to submit the mint. Without it, someone has to relay it. */
+      maxForwardFee?: bigint
     }
 
 /** The token a route bridges from `chainId`. */
@@ -616,6 +618,7 @@ export function bridgeOnArrival(params: BridgeOnArrivalParams): DropRecipeJson {
       destinationDomain: destination.domain,
       recipient: route.recipient,
       maxFeeBps: route.maxFeeBps ?? 0,
+      ...(route.maxForwardFee ? { maxForwardFee: route.maxForwardFee.toString() } : {}),
       minFinalityThreshold: route.fast ? CCTP_FAST : CCTP_STANDARD,
     })
   }
