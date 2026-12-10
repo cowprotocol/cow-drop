@@ -1,13 +1,8 @@
 import { keccak256, toBytes, type Address, type Hex } from 'viem'
 
-import {
-  ACROSS_SPOKE_POOLS,
-  CCTP_CHAINS,
-  CCTP_FAST,
-  CCTP_STANDARD,
-  CCTP_TOKEN_MESSENGER,
-  bridgeActivationHook,
-} from './bridgeOut.js'
+import { acrossStep, type AcrossRoute } from './across.js'
+import { bridgeActivationHook } from './bridgeOut.js'
+import { cctpStep, cctpUsdc, type CctpRoute } from './cctp.js'
 import { LATEST_GENERATION, getDeployment } from './generated/deployments.js'
 import { hookAppDataTemplate, postHookAppDataDocument, type AppDataHook } from './hookOrder.js'
 import { compileRecipe, type DropRecipeJson, type LimitPriceJson } from './recipe.js'
@@ -544,36 +539,11 @@ export function paymentRequest(params: PaymentRequestParams): DropRecipeJson {
 }
 
 /** Where a bridge drop sends what arrives. */
-export type BridgeRoute =
-  | {
-      protocol: 'across'
-      inputToken: Address
-      /** The token `recipient` is paid in on the destination chain. */
-      outputToken: Address
-      destinationChainId: number
-      recipient: Address
-      /** What `recipient` gets per unit of input: `{ price: '0.999', … }` pays the relayer 0.1%. */
-      limitPrice: LimitPriceJson
-      fillDeadlineSeconds?: number
-    }
-  | {
-      /** USDC only. */
-      protocol: 'cctp'
-      destinationChainId: number
-      recipient: Address
-      /** Attest before finality. Needs `maxFeeBps` covering Circle's fast fee. */
-      fast?: boolean
-      maxFeeBps?: number
-      /** Pay Circle up to this much USDC to submit the mint. Without it, someone has to relay it. */
-      maxForwardFee?: bigint
-    }
+export type BridgeRoute = AcrossRoute | CctpRoute
 
 /** The token a route bridges from `chainId`. */
 export function bridgeInputToken(chainId: number, route: BridgeRoute): Address {
-  if (route.protocol === 'across') return route.inputToken
-  const source = CCTP_CHAINS[chainId]
-  if (!source) throw new Error(`CCTP is not configured for chain ${chainId}`)
-  return source.usdc
+  return route.protocol === 'across' ? route.inputToken : cctpUsdc(chainId)
 }
 
 export interface BridgeOnArrivalParams {
@@ -595,33 +565,7 @@ export function bridgeOnArrival(params: BridgeOnArrivalParams): DropRecipeJson {
   const inputToken = bridgeInputToken(chainId, route)
   const steps: DropRecipeJson['steps'] = balanceGuard(params, inputToken)
 
-  if (route.protocol === 'across') {
-    const spokePool = ACROSS_SPOKE_POOLS[chainId]
-    if (!spokePool) throw new Error(`no Across spoke pool known for chain ${chainId}`)
-    steps.push({
-      type: 'bridgeAcross',
-      spokePool,
-      inputToken,
-      outputToken: route.outputToken,
-      destinationChainId: route.destinationChainId,
-      recipient: route.recipient,
-      limitPrice: route.limitPrice,
-      ...(route.fillDeadlineSeconds === undefined ? {} : { fillDeadlineSeconds: route.fillDeadlineSeconds }),
-    })
-  } else {
-    const destination = CCTP_CHAINS[route.destinationChainId]
-    if (!destination) throw new Error(`CCTP is not configured for chain ${route.destinationChainId}`)
-    steps.push({
-      type: 'bridgeCctp',
-      tokenMessenger: CCTP_TOKEN_MESSENGER,
-      usdc: inputToken,
-      destinationDomain: destination.domain,
-      recipient: route.recipient,
-      maxFeeBps: route.maxFeeBps ?? 0,
-      ...(route.maxForwardFee ? { maxForwardFee: route.maxForwardFee.toString() } : {}),
-      minFinalityThreshold: route.fast ? CCTP_FAST : CCTP_STANDARD,
-    })
-  }
+  steps.push(route.protocol === 'across' ? acrossStep(chainId, route) : cctpStep(chainId, route))
 
   return {
     version: 1,

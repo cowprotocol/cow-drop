@@ -1,7 +1,8 @@
 import { encodeFunctionData, type Address, type Hex } from 'viem'
 
 import { COW_DROP_APP_DATA } from './appData.js'
-import { ACROSS_MAX_FILL_DEADLINE_SECONDS, CCTP_CHAINS, CCTP_FAST, CCTP_STANDARD } from './bridgeOut.js'
+import { ACROSS_MAX_FILL_DEADLINE_SECONDS } from './across.js'
+import { CCTP_CHAINS, CCTP_FAST, CCTP_STANDARD } from './cctp.js'
 import {
   BRIDGE_STEPS_ABI,
   GUARD_STEPS_ABI,

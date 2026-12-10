@@ -5,7 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 
 import {DropExecutor} from "src/DropExecutor.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
-import {ICctpTokenMessengerV2} from "src/interfaces/IBridges.sol";
+import {ICctpTokenMessengerV2} from "src/interfaces/ICctpTokenMessengerV2.sol";
 import {IComposableCowLike, IERC20Like} from "src/interfaces/IDropExternal.sol";
 import {HookOrderBase} from "src/lib/HookOrderBase.sol";
 import {Orders} from "src/lib/Orders.sol";

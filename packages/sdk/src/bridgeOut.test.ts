@@ -1,7 +1,8 @@
 import { decodeFunctionData, keccak256, toBytes, type Address } from 'viem'
 import { describe, expect, it } from 'vitest'
 
-import { ACROSS_SPOKE_POOLS, CCTP_CHAINS, CCTP_TOKEN_MESSENGER } from './bridgeOut.js'
+import { ACROSS_SPOKE_POOLS } from './across.js'
+import { CCTP_CHAINS, CCTP_TOKEN_MESSENGER } from './cctp.js'
 import { describeRecipe } from './describe.js'
 import { BRIDGE_STEPS_ABI } from './generated/artifacts.js'
 import { buildHookOrder, hookAppDataTemplate, postHookAppDataDocument } from './hookOrder.js'

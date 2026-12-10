@@ -4,7 +4,8 @@ pragma solidity ^0.8.25;
 import {IERC20} from "openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 
-import {IAcrossSpokePool, ICctpTokenMessengerV2} from "../interfaces/IBridges.sol";
+import {IAcrossSpokePool} from "../interfaces/IAcrossSpokePool.sol";
+import {ICctpTokenMessengerV2} from "../interfaces/ICctpTokenMessengerV2.sol";
 import {IERC20Like} from "../interfaces/IDropExternal.sol";
 import {NothingToSell} from "../lib/Errors.sol";
 import {Orders} from "../lib/Orders.sol";
