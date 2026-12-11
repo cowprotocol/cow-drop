@@ -50,6 +50,8 @@ export interface Route {
   tab: Tab
   /** The recipe the URL carries, or null. Only ever non-null on a tab in `RECIPE_TABS`. */
   recipe: DropRecipeJson | null
+  /** The drops `recipe`'s proceeds pass through, which it names only by address. Recipes tab only. */
+  companions: DropRecipeJson[]
 }
 
 /**
@@ -87,6 +89,7 @@ const TABS_BY_ID: Record<string, Tab> = {
  * | fragment | means |
  * |---|---|
  * | `#/recipes/<base64url>` | the builder, carrying a recipe |
+ * | `#/recipes/<base64url>/<base64url>` | the same, and the bridge drop that recipe pays |
  * | `#/recipes` | the builder, nothing in the URL yet |
  * | `#/bridge/<base64url>` | the bridge tab, carrying the recipe being funded |
  * | `#/share/<base64url>` | the share card for that recipe — the link you hand someone |
@@ -102,10 +105,10 @@ const TABS_BY_ID: Record<string, Tab> = {
  */
 export function parseRoute(hash: string): Route {
   const raw = hash.replace(/^#/, '').trim()
-  if (raw === '') return { tab: 'recipes', recipe: null }
+  if (raw === '') return { tab: 'recipes', recipe: null, companions: [] }
 
   // Not a route, so it is a fragment from before the tabs existed: the whole thing is the recipe.
-  if (!raw.startsWith('/')) return { tab: 'recipes', recipe: recipeFromHash(raw) }
+  if (!raw.startsWith('/')) return { tab: 'recipes', recipe: recipeFromHash(raw), companions: [] }
 
   const cut = raw.indexOf('/', 1)
   const head = cut === -1 ? raw.slice(1) : raw.slice(1, cut)
@@ -114,11 +117,19 @@ export function parseRoute(hash: string): Route {
   const tab = TABS_BY_ID[head]
   // An unknown tab is the default one rather than a 404: there is nothing useful to say about a
   // fragment somebody mistyped, and a blank page says it worse.
-  if (!tab) return { tab: 'recipes', recipe: null }
+  if (!tab) return { tab: 'recipes', recipe: null, companions: [] }
 
   // The other tabs carry no payload by decision, so a second segment on them is ignored rather than
   // decoded.
-  return { tab, recipe: RECIPE_TABS.has(tab) && rest ? recipeFromHash(rest) : null }
+  const [recipe, ...companions] = rest.split('/')
+  return {
+    tab,
+    recipe: RECIPE_TABS.has(tab) && recipe ? recipeFromHash(recipe) : null,
+    companions:
+      tab === 'recipes'
+        ? companions.map((segment) => recipeFromHash(segment)).filter((companion): companion is DropRecipeJson => companion !== null)
+        : [],
+  }
 }
 
 /**
@@ -128,7 +139,13 @@ export function parseRoute(hash: string): Route {
  * Never emits a recipe for a tab that does not carry one. That is the invariant behind
  * `Route.recipe`, and the reason switching to Drops drops the payload from the URL.
  */
-export function routeHash(route: { tab: Tab; recipe?: DropRecipeJson | null }): string {
-  if (RECIPE_TABS.has(route.tab) && route.recipe) return `#/${route.tab}/${recipeToHash(route.recipe)}`
-  return `#/${route.tab}`
+export function routeHash(route: {
+  tab: Tab
+  recipe?: DropRecipeJson | null
+  companions?: readonly DropRecipeJson[]
+}): string {
+  if (!RECIPE_TABS.has(route.tab) || !route.recipe) return `#/${route.tab}`
+  const companions =
+    route.tab === 'recipes' ? (route.companions ?? []).map((companion) => `/${recipeToHash(companion)}`).join('') : ''
+  return `#/${route.tab}/${recipeToHash(route.recipe)}${companions}`
 }

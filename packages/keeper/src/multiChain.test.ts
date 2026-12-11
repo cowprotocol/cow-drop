@@ -2,8 +2,9 @@ import type { AddressInfo } from 'node:net'
 import type { RequestListener } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { createEventBus, type EventBus } from './events.js'
 import { createLoopMonitor } from './liveness.js'
-import { createMultiChainServer, type ChainMount } from './multiChain.js'
+import { createMultiChainServer, parsePositions, type ChainMount } from './multiChain.js'
 
 /** A chain handler that answers with what it was asked, so the test sees the rewritten path. */
 function echo(network: string): RequestListener {
@@ -96,3 +97,106 @@ describe('createMultiChainServer', () => {
     expect((await get('/xdai/v1/drops')).body).toEqual({ network: 'xdai', url: '/v1/drops' })
   })
 })
+
+describe('GET /v1/events with several chains', () => {
+  const OWNER = `0x${'aa'.repeat(20)}` as const
+  const DROP = `0x${'11'.repeat(20)}` as const
+
+  function mount(chain: ChainMount, events: EventBus): ChainMount {
+    return { ...chain, stream: { events, snapshot: async () => [{ chainId: chain.chainId }] } }
+  }
+
+  async function serve(options: { ringSize?: number } = {}) {
+    const xdai = createEventBus(options)
+    const base = createEventBus(options)
+    const server = createMultiChainServer({ mounts: [mount(XDAI, xdai), mount(BASE, base)] })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, xdai, base }
+  }
+
+  const registered = (events: EventBus, chainId: number, label: string) =>
+    events.emit({ type: 'registered', chainId, drop: DROP, owner: OWNER, label })
+
+  it('is advertised, and only when there are several chains to merge', async () => {
+    const { url } = await serve()
+    expect(await (await fetch(`${url}/v1/networks`)).json()).toMatchObject({ events: '/v1/events' })
+
+    const get = await start([mount(XDAI, createEventBus())])
+    expect((await get('/v1/networks')).body).not.toHaveProperty('events')
+  })
+
+  it('streams every chain an owner has drops on over one connection', async () => {
+    // One stream per chain cost a browser one of its six connections to the host each.
+    const { url, xdai, base } = await serve()
+    const reader = (await fetch(`${url}/v1/events?owner=${OWNER}`)).body!.getReader()
+
+    const hello = await readUntil(reader, 'event: hello')
+    expect(hello).toContain('id: 100:0,8453:0\nevent: hello')
+    expect(hello).toContain('{"heads":{"100":0,"8453":0},"drops":[{"chainId":100},{"chainId":8453}]}')
+
+    registered(xdai, 100, 'on gnosis')
+    registered(base, 8453, 'on base')
+
+    const chunk = await readUntil(reader, '"label":"on base"')
+    expect(chunk).toContain('id: 100:1,8453:0\nevent: registered')
+    expect(chunk).toContain('id: 100:1,8453:1\nevent: registered')
+    await reader.cancel()
+  })
+
+  it('scopes a drop to its chain', async () => {
+    const { url, xdai, base } = await serve()
+    const reader = (await fetch(`${url}/v1/events?drop=8453:${DROP}`)).body!.getReader()
+    await readUntil(reader, 'event: hello')
+
+    registered(xdai, 100, 'same address on gnosis')
+    registered(base, 8453, 'on base')
+
+    const chunk = await readUntil(reader, 'event: registered')
+    expect(chunk).toContain('"label":"on base"')
+    expect(chunk).not.toContain('gnosis')
+    await reader.cancel()
+  })
+
+  it('requires a filter, and a chain on every drop', async () => {
+    const { url } = await serve()
+
+    expect((await fetch(`${url}/v1/events`)).status).toBe(400)
+    expect((await fetch(`${url}/v1/events?drop=${DROP}`)).status).toBe(400)
+    expect((await fetch(`${url}/v1/events?owner=nope`)).status).toBe(400)
+  })
+
+  it('resumes each chain from Last-Event-ID, and names the chain it cannot', async () => {
+    const { url, xdai, base } = await serve({ ringSize: 2 })
+    registered(xdai, 100, 'missed on gnosis')
+    // Three events into a ring of two: what Base missed is gone.
+    for (const label of ['a', 'b', 'c']) registered(base, 8453, label)
+
+    const response = await fetch(`${url}/v1/events?owner=${OWNER}`, { headers: { 'last-event-id': '100:0,8453:0' } })
+    const reader = response.body!.getReader()
+    const chunk = await readUntil(reader, 'event: gap')
+
+    expect(chunk).toContain('id: 100:1,8453:0\nevent: registered')
+    expect(chunk).toContain('"label":"missed on gnosis"')
+    expect(chunk).toContain('id: 100:1,8453:3\nevent: gap\ndata: {"chainId":8453,"head":3}')
+    await reader.cancel()
+  })
+
+  it('reads positions strictly, so a single chain\'s id resumes nothing', () => {
+    expect(parsePositions('100:42,8453:7')).toEqual(new Map([[100, 42], [8453, 7]]))
+    expect(parsePositions('42')).toEqual(new Map())
+    expect(parsePositions('0x10:1')).toEqual(new Map())
+    expect(parsePositions(undefined)).toEqual(new Map())
+  })
+})
+
+/** Read the stream until `marker` shows up. Chunk boundaries are the transport's, not the protocol's. */
+async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, marker: string, limit = 20): Promise<string> {
+  let text = ''
+  for (let i = 0; i < limit && !text.includes(marker); i++) {
+    const { value, done } = await reader.read()
+    if (done) break
+    text += new TextDecoder().decode(value)
+  }
+  return text
+}

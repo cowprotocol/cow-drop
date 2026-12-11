@@ -21,7 +21,7 @@ export type DropOrigin = 'local' | 'keeper' | 'both'
 /**
  * How the keeper's answer bears on one row.
  *
- * The first five are the states the saved list has always shown. `other-chain` and `keeper-only` are
+ * The first five are the states the saved list has always shown. `no-keeper` and `keeper-only` are
  * new, and both replace a claim that used to be made wrongly or not at all.
  */
 export type KeeperState =
@@ -32,8 +32,8 @@ export type KeeperState =
   /** Sent, on this keeper's chain, and absent from its answer. The one that needs acting on. */
   | 'missing'
   | 'unreachable'
-  /** Sent, but to a keeper for a different chain than the one configured now. */
-  | 'other-chain'
+  /** Sent, but no keeper this page is configured with serves the drop's chain. */
+  | 'no-keeper'
   /** The keeper has it and this browser does not, so nothing here can act on it. */
   | 'keeper-only'
   /** Sent, but nothing could be confirmed — the listing was filtered by an owner this row is not. */
@@ -52,18 +52,23 @@ export interface MergedDrop {
   /** From the local recipe when there is one, otherwise from the keeper's record. Lowercased. */
   owner: Address | null
   keeperState: KeeperState
+  /**
+   * Whether handing the recipe to the keeper would change anything: never sent, sent and lost, or paused
+   * by you. Only where this browser has the recipe and the drop's keeper answered, so it can be reached.
+   */
+  canSend: boolean
   at: number
 }
 
 export interface MergeInput {
   local: SavedDrop[]
-  /** Null when there is no keeper, or no account to ask about. */
-  remote: KeeperDropList | null
-  /** True when the listing request failed, so "sent but absent" cannot honestly be claimed. */
-  remoteFailed: boolean
+  /** One answer per chain a keeper serves. Empty when there is no keeper, or no account to ask about. */
+  remotes: KeeperDropList[]
+  /** Chains whose keeper did not answer, so "sent but absent" cannot honestly be claimed there. */
+  failedChains: number[]
+  /** A keeper whose chains are unknown did not answer, so any chain without an answer may be one of its. */
+  unknownFailed: boolean
   account: Address | null
-  /** The keeper's chain. Null means chain gating is unavailable, so `missing` is never claimed. */
-  keeperChainId: number | null
 }
 
 export interface MergedGroups {
@@ -85,12 +90,14 @@ function lower(address: string): Address {
 }
 
 export function mergeDrops(input: MergeInput): MergedGroups {
-  const { local, remote, remoteFailed, account, keeperChainId } = input
+  const { local, remotes, failedChains, unknownFailed, account } = input
   const owner = account ? lower(account) : null
+  const answered = new Set(remotes.map((remote) => remote.chainId))
+  const failed = new Set(failedChains)
 
   const localByKey = new Map(local.map((drop) => [dropKey(drop.chainId, drop.address), drop]))
   const remoteByKey = new Map(
-    (remote?.drops ?? []).map((drop) => [dropKey(remote!.chainId, drop.address), drop]),
+    remotes.flatMap((remote) => remote.drops.map((drop) => [dropKey(remote.chainId, drop.address), drop] as const)),
   )
 
   const merged: MergedDrop[] = []
@@ -100,6 +107,15 @@ export function mergeDrops(input: MergeInput): MergedGroups {
     const origin: DropOrigin = saved && keeper ? 'both' : saved ? 'local' : 'keeper'
     const rowOwner = saved ? lower(saved.recipe.owner) : keeper ? lower(keeper.owner) : null
     const chainId = saved?.chainId ?? keeper!.chainId
+    const keeperState = stateOf({
+      saved,
+      keeper,
+      origin,
+      rowOwner,
+      owner,
+      answered: answered.has(chainId),
+      failed: failed.has(chainId) || (unknownFailed && !answered.has(chainId)),
+    })
 
     merged.push({
       key,
@@ -110,7 +126,13 @@ export function mergeDrops(input: MergeInput): MergedGroups {
       saved,
       keeper,
       owner: rowOwner,
-      keeperState: stateOf({ saved, keeper, origin, chainId, rowOwner, owner, keeperChainId, remoteFailed }),
+      keeperState,
+      canSend:
+        saved !== undefined &&
+        answered.has(chainId) &&
+        (keeperState === 'none' ||
+          keeperState === 'missing' ||
+          (keeperState === 'held' && isResumable(keeper?.retiredReason))),
       /*
        * Local `savedAt` — the *first* save — rather than `updatedAt`, so a row does not jump because an
        * unrelated copy-address re-saved its recipe. Note this mixes two clocks: local times are this
@@ -135,31 +157,30 @@ function stateOf(row: {
   saved?: SavedDrop
   keeper?: KeeperDrop
   origin: DropOrigin
-  chainId: number
   rowOwner: Address | null
   owner: Address | null
-  keeperChainId: number | null
-  remoteFailed: boolean
+  /** A keeper for the drop's chain answered. */
+  answered: boolean
+  /** The keeper for the drop's chain, or one that may be it, did not answer. */
+  failed: boolean
 }): KeeperState {
   if (row.origin === 'keeper') return 'keeper-only'
-  if (!row.saved?.keeper) return 'none'
+  // The keeper's answer before this browser's note of having sent it: a drop handed over from another
+  // tab, or before that note survived a re-save, is watched all the same.
   if (row.keeper) return row.keeper.watching ? 'watching' : 'held'
+  if (!row.saved?.keeper) return 'none'
 
   /*
-   * Sent, and not in the answer. Before calling that `missing` — the loudest tag here — rule out the
-   * two ways it can be absent for an innocent reason.
-   *
-   * The keeper's store is chain-scoped, so a drop registered on one chain and checked against a keeper
-   * for another was previously reported as `missing`: the scariest tag in the app, shown wrongly.
+   * Sent, and not in any answer. Before calling that `missing` — the loudest tag here — rule out the
+   * innocent reasons: each keeper's store is chain-scoped, so only an answer for the drop's own chain
+   * says anything about it.
    */
-  if (row.keeperChainId !== null && row.chainId !== row.keeperChainId) return 'other-chain'
-  if (row.remoteFailed) return 'unreachable'
+  if (!row.answered) return row.failed ? 'unreachable' : 'no-keeper'
   /*
    * The listing was filtered by one owner, so it says nothing about a row belonging to another. Reading
    * that silence as `missing` would invent the alarm out of nothing.
    */
   if (row.owner === null || row.rowOwner !== row.owner) return 'unchecked'
-  if (row.keeperChainId === null) return 'unchecked'
   return 'missing'
 }
 
@@ -206,7 +227,7 @@ export function keeperLabel(state: KeeperState, retiredReason?: string): string 
   if (state === 'held') return HELD_LABELS[retiredReason ?? ''] ?? 'keeper holds, not watching'
   if (state === 'missing') return 'sent, keeper has no record'
   if (state === 'unreachable') return 'sent, keeper unreachable'
-  if (state === 'other-chain') return 'keeper is on another chain'
+  if (state === 'no-keeper') return 'no keeper for this chain'
   if (state === 'keeper-only') return 'keeper only — no recipe here'
   if (state === 'unchecked') return 'sent, not checked'
   return 'local only'
@@ -222,8 +243,8 @@ export function keeperLabel(state: KeeperState, retiredReason?: string): string 
  */
 const TOOLTIPS: Record<KeeperState, string> = {
   none:
-    'Never sent to a keeper, so nothing is watching this drop. It activates when someone sends the ' +
-    'activation themselves — which anyone holding the recipe can do.',
+    'The keeper does not have this drop, so nothing is watching it. Send it to the keeper, or activate ' +
+    'it yourself — which anyone holding the recipe can do.',
   watching:
     'The keeper is polling this drop and will activate it once its balances make the recipe simulate.',
   held:
@@ -233,11 +254,12 @@ const TOOLTIPS: Record<KeeperState, string> = {
     'This browser sent this drop to a keeper and that keeper has no record of it — most often a keeper ' +
     'restarted with in-memory state. Nothing is watching it: register it again, or activate it yourself.',
   unreachable:
-    'The keeper could not be reached, so nothing about this row could be confirmed. It may well still ' +
-    'be watched.',
-  'other-chain':
-    'This drop is on a different chain than the keeper configured now, so that keeper knows nothing ' +
-    'about it either way. A keeper for this drop’s chain would have to be asked.',
+    'The keeper for this drop’s chain could not be reached, so nothing about this row could be ' +
+    'confirmed. It may well still be watched; the list asks again until it answers.',
+  'no-keeper':
+    'This browser sent this drop to a keeper, but none of the keepers this page is configured with ' +
+    'serves its chain, so its status could not be checked. The keeper it was sent to may still be ' +
+    'watching it.',
   'keeper-only':
     'A keeper has this drop and this browser does not hold its recipe. Only the hash of the recipe is ' +
     'on-chain, so nothing here can load, activate or rescue it.',

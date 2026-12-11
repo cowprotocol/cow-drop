@@ -1,7 +1,10 @@
 import { encodeFunctionData, type Address, type Hex } from 'viem'
 
 import { COW_DROP_APP_DATA } from './appData.js'
+import { ACROSS_MAX_FILL_DEADLINE_SECONDS } from './across.js'
+import { CCTP_CHAINS, CCTP_FAST, CCTP_STANDARD } from './cctp.js'
 import {
+  BRIDGE_STEPS_ABI,
   GUARD_STEPS_ABI,
   CONVERT_STEPS_ABI,
   HOOK_PAYMENT_STEPS_ABI,
@@ -16,6 +19,7 @@ import {
   COMPOSABLE_COW_CREATE_ABI,
   COW_VAULT_RELAYER,
   MARK_RAN_ABI,
+  encodeHookConvertData,
   encodeHookPaymentData,
   encodeSellBalanceData,
   hookAppDataTemplate,
@@ -117,6 +121,26 @@ export interface PaymentViaHookParams {
   orderSalt?: Hex
 }
 
+export interface ConvertViaHookParams {
+  /** The token everything is converted into. */
+  buyToken: Address
+  receiver: Address
+  /** The recipe's owner, who may price an order in the pricer's place. */
+  owner: Address
+  /** Whose signature prices each order. Zero lets anyone name the minimum. */
+  pricer: Address
+  /** The furthest an order's deadline may sit from the block it settles in. */
+  validitySeconds: bigint
+  /** Gas forwarded to the activation hook. Ignored when `appDataTemplate` is given. */
+  hookGasLimit?: bigint
+  appDataTemplate?: AppDataTemplate
+  /** As for `sellBalanceViaHook`: set it whenever the recipe has a guard, `once` or a cooldown. */
+  strict?: boolean
+  /** The appData of an order posted with no hook. Defaults to cow-drop's own. Unused when strict. */
+  appData?: Hex
+  orderSalt?: Hex
+}
+
 export interface TwapFromBalanceParams {
   sellToken: Address
   buyToken: Address
@@ -185,6 +209,36 @@ export interface PaymentParams {
   appData?: Hex
 }
 
+export interface BridgeAcrossParams {
+  spokePool: Address
+  inputToken: Address
+  /** The token `recipient` is paid in on the destination chain. */
+  outputToken: Address
+  destinationChainId: bigint
+  /** Explicit, because the owner's address here may be nobody's there: a Safe, say. */
+  recipient: Address
+  /** The `outputToken` per `inputToken` the recipient gets; the relayer keeps the rest. */
+  limitPrice: LimitPriceFraction
+  /** Defaults to Across's maximum, which leaves time for a slow fill before a refund. */
+  fillDeadlineSeconds?: bigint
+}
+
+export interface BridgeCctpParams {
+  tokenMessenger: Address
+  usdc: Address
+  destinationDomain: number
+  recipient: Address
+  /** Circle's fast fee, in bps of the balance. Required for a fast transfer, refused for a standard one. */
+  maxFeeBps?: bigint
+  /**
+   * In USDC base units, paid to Circle to submit the mint on the destination chain. Circle keeps all of
+   * it, so set it near its quote. Zero, the default, asks nobody to: someone has to relay it.
+   */
+  maxForwardFee?: bigint
+  /** `CCTP_FAST` or `CCTP_STANDARD`, the default. */
+  minFinalityThreshold?: number
+}
+
 /** Comparison operators, in the order `GuardSteps.Comparison` declares them. */
 export const COMPARISONS = ['gt', 'gte', 'lt', 'lte', 'eq'] as const
 export type Comparison = (typeof COMPARISONS)[number]
@@ -238,14 +292,26 @@ export interface StopLossFromBalanceParams {
 }
 
 /**
- * An order selling a token for itself is invalid — TWAP's own `validate` rejects it and GPv4 would
- * too. Caught here so it fails while authoring rather than at activation, which for a committed recipe
- * means a drop address that can never run.
+ * An order selling a token for itself only moves it, which is worth a solver's gas only when the order
+ * carries hooks, and TWAP's own `validate` rejects it. So every order step refuses it except
+ * `sellBalanceViaHook`, whose orders always carry hooks. Caught here so it fails while authoring rather
+ * than at activation, which for a committed recipe means a drop address that can never run.
  */
 function assertDistinctTokens(sellToken: Address, buyToken: Address): void {
   if (sellToken.toLowerCase() === buyToken.toLowerCase()) {
     throw new Error(`sellToken and buyToken are the same (${sellToken}); an order cannot trade a token for itself`)
   }
+}
+
+function requireBridgeSteps(deployment: Pick<DropDeployment, 'bridgeSteps'>): Address {
+  if (!deployment.bridgeSteps) {
+    throw new Error('this generation has no BridgeSteps deployment; compile against generation 2 or later')
+  }
+  return deployment.bridgeSteps
+}
+
+function requireRecipient(recipient: Address): void {
+  if (recipient.toLowerCase() === ZERO_ADDRESS) throw new Error('a bridge step needs a non-zero recipient')
 }
 
 /**
@@ -293,7 +359,6 @@ export const steps = {
     if (!deployment.sellBalanceHandler) {
       throw new Error('this generation has no SellBalanceHandler; sellBalanceViaHook needs generation 2 or later')
     }
-    assertDistinctTokens(params.sellToken, params.buyToken)
     if (params.validitySeconds <= 0n) throw new Error('validitySeconds must be greater than zero')
 
     const appDataTemplate =
@@ -392,6 +457,67 @@ export const steps = {
           abi: COMPOSABLE_COW_CREATE_ABI,
           functionName: 'create',
           args: [{ handler: paymentHandler, salt: params.orderSalt ?? ZERO_BYTES32, staticInput }, true],
+        }),
+      }),
+    ]
+  },
+
+  /**
+   * `convert`, with the order posted before activation: "sell whatever lands here for `buyToken`", and
+   * nobody sends an activation transaction.
+   *
+   * The same two calls as `paymentViaHook`, registering `ConvertHandler` instead: approve the relayer
+   * for whichever token the order's hook names, and register the handler, which takes each order's
+   * minimum from the pricer's signature. Build the order to post with `buildHookConvertOrder`.
+   */
+  convertViaHook(
+    deployment: Pick<DropDeployment, 'hookPaymentSteps' | 'convertHandler' | 'paymentSteps' | 'composableCow' | 'executor'>,
+    params: ConvertViaHookParams,
+  ): DropCall[] {
+    const { hookPaymentSteps, convertHandler, paymentSteps } = deployment
+    if (!hookPaymentSteps || !convertHandler || !paymentSteps) {
+      throw new Error('this generation has no ConvertHandler; convertViaHook needs it deployed')
+    }
+    if (params.validitySeconds <= 0n) throw new Error('validitySeconds must be greater than zero')
+    if (params.receiver.toLowerCase() === ZERO_ADDRESS) {
+      throw new Error('a convert needs a receiver; the zero address would leave the tokens in the drop')
+    }
+
+    // The hook goes through `PaymentSteps.activatePayment`, which is what carries the sell token.
+    const appDataTemplate =
+      params.appDataTemplate ??
+      hookAppDataTemplate({ deployment, gasLimit: params.hookGasLimit, target: paymentSteps })
+    if (!appDataTemplate.prefix.endsWith('0x')) {
+      throw new Error('the appData template prefix must end in "0x", where the hook calldata begins')
+    }
+
+    const strict = params.strict ?? false
+    const staticInput = encodeHookConvertData({
+      buyToken: params.buyToken,
+      receiver: params.receiver,
+      owner: params.owner,
+      pricer: params.pricer,
+      validitySeconds: params.validitySeconds,
+      strict,
+      appData: params.appData ?? COW_DROP_APP_DATA,
+      appDataTemplate,
+    })
+
+    return [
+      stepCall(
+        hookPaymentSteps,
+        encodeFunctionData({
+          abi: HOOK_PAYMENT_STEPS_ABI,
+          functionName: 'approvePayment',
+          args: [params.buyToken, params.receiver, strict ? convertHandler : ZERO_ADDRESS],
+        }),
+      ),
+      steps.raw({
+        target: deployment.composableCow,
+        callData: encodeFunctionData({
+          abi: COMPOSABLE_COW_CREATE_ABI,
+          functionName: 'create',
+          args: [{ handler: convertHandler, salt: params.orderSalt ?? ZERO_BYTES32, staticInput }, true],
         }),
       }),
     ]
@@ -726,6 +852,89 @@ export const steps = {
         args: [notBefore, notAfter],
       }),
       false,
+    )
+  },
+
+  /**
+   * Send the drop's whole balance of `inputToken` to another chain through Across.
+   *
+   * Reusable: a deposit nobody fills by the deadline is refunded to the drop, which runs again. Guard
+   * it with `requireMinBalance`, or a balance too small to cover the relayer's gas is deposited and
+   * refunded over and over.
+   */
+  bridgeAcross(deployment: Pick<DropDeployment, 'bridgeSteps' | 'chainId'>, params: BridgeAcrossParams): DropCall {
+    const bridgeSteps = requireBridgeSteps(deployment)
+    requireRecipient(params.recipient)
+    if (params.destinationChainId === BigInt(deployment.chainId)) {
+      throw new Error("bridgeAcross needs a destination chain other than the drop's own")
+    }
+    const fillDeadlineSeconds = params.fillDeadlineSeconds ?? BigInt(ACROSS_MAX_FILL_DEADLINE_SECONDS)
+    if (fillDeadlineSeconds <= 0n || fillDeadlineSeconds > BigInt(ACROSS_MAX_FILL_DEADLINE_SECONDS)) {
+      throw new Error(`fillDeadlineSeconds must be between 1 and ${ACROSS_MAX_FILL_DEADLINE_SECONDS}`)
+    }
+    return stepCall(
+      bridgeSteps,
+      encodeFunctionData({
+        abi: BRIDGE_STEPS_ABI,
+        functionName: 'bridgeAcross',
+        args: [
+          params.spokePool,
+          params.inputToken,
+          params.outputToken,
+          params.destinationChainId,
+          params.recipient,
+          params.limitPrice.numerator,
+          params.limitPrice.denominator,
+          Number(fillDeadlineSeconds),
+        ],
+      }),
+    )
+  },
+
+  /**
+   * Burn the drop's whole USDC balance through CCTP v2, minted to `recipient` on another chain.
+   *
+   * **Without `maxForwardFee` the mint is not automatic**: someone has to relay Circle's attestation to
+   * the destination chain. Anyone can, and until they do the USDC is burned here and not yet minted there.
+   */
+  bridgeCctp(deployment: Pick<DropDeployment, 'bridgeSteps' | 'chainId'>, params: BridgeCctpParams): DropCall {
+    const bridgeSteps = requireBridgeSteps(deployment)
+    requireRecipient(params.recipient)
+    if (CCTP_CHAINS[deployment.chainId]?.domain === params.destinationDomain) {
+      throw new Error("bridgeCctp needs a destination domain other than the drop's own")
+    }
+    const maxFeeBps = params.maxFeeBps ?? 0n
+    if (maxFeeBps < 0n || maxFeeBps >= 10_000n) throw new Error('maxFeeBps must be below 10000')
+    const maxForwardFee = params.maxForwardFee ?? 0n
+    if (maxForwardFee < 0n) throw new Error('maxForwardFee must not be negative')
+    const threshold = params.minFinalityThreshold ?? CCTP_STANDARD
+    if (threshold !== CCTP_FAST && threshold !== CCTP_STANDARD) {
+      throw new Error(`minFinalityThreshold must be ${CCTP_FAST} (fast) or ${CCTP_STANDARD} (standard)`)
+    }
+    // Below Circle's fast fee a fast transfer is quietly made standard; above zero on a standard one,
+    // the bps would only add to a forwarding cap Circle keeps whole.
+    if ((threshold === CCTP_FAST) !== (maxFeeBps > 0n)) {
+      throw new Error(
+        threshold === CCTP_FAST
+          ? 'a fast transfer needs maxFeeBps, or Circle makes it standard'
+          : 'maxFeeBps only pays for a fast transfer; a standard one charges none',
+      )
+    }
+    return stepCall(
+      bridgeSteps,
+      encodeFunctionData({
+        abi: BRIDGE_STEPS_ABI,
+        functionName: 'bridgeCctp',
+        args: [
+          params.tokenMessenger,
+          params.usdc,
+          params.destinationDomain,
+          params.recipient,
+          maxFeeBps,
+          maxForwardFee,
+          threshold,
+        ],
+      }),
     )
   },
 

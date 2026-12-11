@@ -342,6 +342,32 @@ export function deeperThan(value: unknown, limit: number): boolean {
 }
 
 /**
+ * What an event stream's `hello` carries: the listed drops, then every other drop of the listed owners.
+ *
+ * Addresses are expected lowercase. Exported for the multi-chain router's merged stream, which says
+ * hello for every chain at once.
+ */
+export function dropSnapshots(options: { store: KeeperStore; chainId: number; maxListed?: number }) {
+  const { store, chainId, maxListed = 200 } = options
+
+  return async (filter: { drops: Address[]; owners: Address[] }) => {
+    const snapshots = []
+    for (const address of filter.drops) {
+      const drop = await store.get(chainId, address)
+      if (drop) snapshots.push(toWire(drop))
+    }
+    if (filter.owners.length > 0) {
+      // Bounded like the owner listing: a full scan, capped at what one response may carry.
+      const owned = (await store.all(chainId))
+        .filter((drop) => filter.owners.includes(drop.owner.toLowerCase() as Address) && !filter.drops.includes(drop.address))
+        .slice(0, maxListed)
+      snapshots.push(...owned.map(toWire))
+    }
+    return snapshots
+  }
+}
+
+/**
  * One chain's HTTP surface as a request listener, so a server can mount it — alone at `/`, or under
  * `/<network>` beside other chains' (see `./multiChain.ts`). It answers paths relative to its mount:
  * the caller strips the prefix from `request.url` before handing the request over.
@@ -368,6 +394,7 @@ export function createKeeperHandler(options: ServerOptions): RequestListener {
   const started = now()
   // Per process: see `createNonceLog` on why these are not worth persisting.
   const nonces = createNonceLog()
+  const snapshot = dropSnapshots({ store, chainId: deployment.chainId, maxListed })
 
   return (request, response) => {
     void handle(request, response).catch((error: unknown) => {
@@ -777,18 +804,7 @@ export function createKeeperHandler(options: ServerOptions): RequestListener {
     response.writeHead(200, { ...SSE_HEADERS, ...corsHeader(request) })
     response.write(retryAfter(3000))
 
-    const snapshots = []
-    for (const address of drops) {
-      const drop = await store.get(deployment.chainId, address)
-      if (drop) snapshots.push(toWire(drop))
-    }
-    if (owners.length > 0) {
-      // Bounded like the owner listing: a full scan, capped at what one response may carry.
-      const owned = (await store.all(deployment.chainId))
-        .filter((drop) => owners.includes(drop.owner.toLowerCase() as Address) && !drops.includes(drop.address))
-        .slice(0, maxListed)
-      snapshots.push(...owned.map(toWire))
-    }
+    const snapshots = await snapshot(filter)
     response.write(frame({ name: 'hello', data: { head: events.head(), drops: snapshots } }))
 
     const lastEventId = Number(request.headers['last-event-id'])

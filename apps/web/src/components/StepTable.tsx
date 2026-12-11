@@ -1,12 +1,16 @@
 import {
+  DROP_EXECUTOR_ABI,
+  decodeHookConvertData,
   decodeHookPaymentData,
   decodeSellBalanceData,
+  deriveDropAddress,
   describeRecipe,
+  type AppDataTemplate,
   type DescribedStep,
   type DropDeployment,
 } from '@cowprotocol/cow-drop-sdk'
-import { useState, type ReactNode } from 'react'
-import type { Hex } from 'viem'
+import { isValidElement, useState, type ReactNode } from 'react'
+import { decodeFunctionData, type Address, type Hex } from 'viem'
 
 import { explorerAddressUrl } from '../lib/chain.js'
 
@@ -115,11 +119,11 @@ function StepRow({ step, deployment }: { step: DescribedStep; deployment: DropDe
         <td>
           {step.known ? (
             <dl className="args">
-              {step.known.args.map((arg) => (
+              {step.known.args.map((arg, index) => (
                 <div key={arg.name}>
                   <dt>{arg.name}</dt>
                   <dd>
-                    <ArgValue value={arg.value} />
+                    <ArgValue value={terms && index === 0 ? terms : arg.value} />
                   </dd>
                 </div>
               ))}
@@ -175,14 +179,6 @@ function StepRow({ step, deployment }: { step: DescribedStep; deployment: DropDe
                   <code className="calldata block">{step.callData}</code>
                 </dd>
               </div>
-              {terms && (
-                <div>
-                  <dt>{terms.title}</dt>
-                  <dd>
-                    <ArgValue value={terms.value} />
-                  </dd>
-                </div>
-              )}
             </dl>
           </td>
         </tr>
@@ -202,6 +198,8 @@ function StepRow({ step, deployment }: { step: DescribedStep; deployment: DropDe
  * `[object Object]`, which says nothing about a value somebody is about to fund.
  */
 function ArgValue({ value }: { value: unknown }): ReactNode {
+  // Already rendered, such as the hooks an order commits to.
+  if (isValidElement(value)) return value
   if (typeof value === 'bigint') return <code>{value.toString()}</code>
   if (typeof value === 'boolean') return <code>{value ? 'true' : 'false'}</code>
 
@@ -242,35 +240,116 @@ function ArgValue({ value }: { value: unknown }): ReactNode {
 }
 
 /**
- * What a `ComposableCoW.create` registers, when the handler is one of this generation's.
- *
- * The call's own argument is `staticInput`, an opaque blob to anyone reading the table. It is where
- * the terms of every order the drop will sign are committed, so it is decoded here beside it.
+ * What a `ComposableCoW.create` registers, when the handler is one of this generation's: its
+ * arguments with `staticInput` decoded into the terms every order is signed under. The raw bytes stay
+ * in the step's calldata.
  */
-function handlerTerms(
-  step: DescribedStep,
-  deployment: DropDeployment,
-): { title: string; value: unknown } | null {
+function handlerTerms(step: DescribedStep, deployment: DropDeployment): Record<string, unknown> | null {
   if (step.known?.contract !== 'ComposableCoW') return null
-  const params = step.known.args[0]?.value as { handler?: string; staticInput?: Hex } | undefined
+  const params = step.known.args[0]?.value as { handler?: string; salt?: Hex; staticInput?: Hex } | undefined
   const handler = params?.handler?.toLowerCase()
   if (!handler || !params?.staticInput) return null
 
   try {
-    if (handler === deployment.sellBalanceHandler?.toLowerCase()) {
-      return {
-        title: 'terms',
-        value: decodeSellBalanceData(params.staticInput),
-      }
-    }
-    if (handler === deployment.paymentHandler?.toLowerCase()) {
-      return {
-        title: 'terms',
-        value: decodeHookPaymentData(params.staticInput),
-      }
+    const sellBalance = handler === deployment.sellBalanceHandler?.toLowerCase()
+    const convert = handler === deployment.convertHandler?.toLowerCase()
+    const decoded = sellBalance
+      ? decodeSellBalanceData(params.staticInput)
+      : handler === deployment.paymentHandler?.toLowerCase()
+        ? decodeHookPaymentData(params.staticInput)
+        : convert
+          ? decodeHookConvertData(params.staticInput)
+          : null
+    if (!decoded) return null
+    const { appDataTemplate, ...terms } = decoded
+    return {
+      handler: (
+        <>
+          <code>{params.handler}</code>
+          <span className="hint"> {sellBalance ? 'SellBalanceHandler' : convert ? 'ConvertHandler' : 'PaymentHandler'}</span>
+        </>
+      ),
+      salt: params.salt,
+      terms: {
+        ...terms,
+        ...(appDataTemplate.prefix ? { hooks: <AppDataHooks template={appDataTemplate} deployment={deployment} /> } : {}),
+      },
     }
   } catch {
-    // Not the layout this SDK knows; the raw static input above still stands.
+    // Not the layout this SDK knows; the raw static input stands.
+    return null
   }
-  return null
+}
+
+interface AppDataHook {
+  callData: Hex
+  gasLimit: string
+  target: Address
+}
+
+/** The hooks every order carries, read back out of the appData template the handler commits to. */
+function AppDataHooks({ template, deployment }: { template: AppDataTemplate; deployment: DropDeployment }) {
+  let hooks: { pre?: AppDataHook[]; post?: AppDataHook[] }
+  try {
+    // The template is the document with the per-order calldata cut out, which leaves it reading `0x`.
+    hooks = JSON.parse(template.prefix + template.suffix).metadata.hooks
+  } catch {
+    return <code className="calldata block">{template.prefix + template.suffix}</code>
+  }
+  const all = [
+    ...(hooks.pre ?? []).map((hook) => ['pre', hook] as const),
+    ...(hooks.post ?? []).map((hook) => ['post', hook] as const),
+  ]
+  return (
+    <dl className="args">
+      {all.map(([kind, hook], index) => (
+        <div key={index}>
+          <dt>{kind}</dt>
+          <dd>
+            <HookCall hook={hook} deployment={deployment} />
+            <span className="hint"> · gas {hook.gasLimit}</span>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** One hook: this drop's own activation, another drop's with its steps, or a raw call. */
+function HookCall({ hook, deployment }: { hook: AppDataHook; deployment: DropDeployment }) {
+  if (hook.callData === '0x') return <span>activates this drop, with calldata filled in per order</span>
+
+  if (hook.target.toLowerCase() === deployment.executor.toLowerCase()) {
+    try {
+      const call = decodeFunctionData({ abi: DROP_EXECUTOR_ABI, data: hook.callData })
+      if (call.functionName === 'activate') {
+        const [owner, setupData] = call.args as readonly [Address, Hex]
+        const described = describeRecipe(setupData, deployment)
+        return (
+          <>
+            activates drop <code>{deriveDropAddress({ deployment, owner, setupData })}</code> (&ldquo;
+            {described.label}&rdquo;), which runs:
+            <ol className="hook-steps">
+              {described.steps.map((inner) => (
+                <li key={inner.index}>
+                  <code>{inner.known ? `${inner.known.contract}.${inner.known.functionName}` : inner.target}</code>
+                  {inner.known && (
+                    <ArgValue value={Object.fromEntries(inner.known.args.map((arg) => [arg.name, arg.value]))} />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </>
+        )
+      }
+    } catch {
+      // Not a call this SDK can read; shown raw below.
+    }
+  }
+
+  return (
+    <>
+      <code>{hook.target}</code> <code className="calldata block">{hook.callData}</code>
+    </>
+  )
 }

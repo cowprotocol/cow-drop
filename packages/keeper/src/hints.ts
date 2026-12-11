@@ -10,7 +10,7 @@ import type { WatchHints } from './types.js'
  * pin the poll set for the life of a registration — a drop stuck `blind` forever because the SDK that
  * first saw it could not name a step the current one can.
  */
-export const HINTS_VERSION = '5'
+export const HINTS_VERSION = '7'
 
 const ZERO: Address = '0x0000000000000000000000000000000000000000'
 
@@ -53,6 +53,12 @@ export function deriveHints(recipe: DropRecipeJson): WatchHints {
       case 'paymentViaHook':
         // No sell token to poll: the payer picks it. The tokens come from `Transfer` logs instead.
         payment = { buyToken: lower(step.buyToken), buyAmount: String(step.buyAmount) }
+        break
+
+      case 'convertViaHook':
+        // As `convert`, except native does not count: `HookPaymentSteps` approves a token and wraps
+        // nothing, so a plain ETH/xDAI transfer waits there until its owner rescues it.
+        convert = { buyToken: lower(step.buyToken), pricer: lower(step.pricer ?? ZERO) }
         break
 
       case 'convert':
@@ -98,6 +104,14 @@ export function deriveHints(recipe: DropRecipeJson): WatchHints {
       case 'approveBalance':
       case 'approveMax':
         tokens.add(lower(step.token))
+        break
+
+      case 'bridgeAcross':
+        tokens.add(lower(step.inputToken))
+        break
+
+      case 'bridgeCctp':
+        tokens.add(lower(step.usdc))
         break
 
       case 'sweep':
@@ -158,7 +172,9 @@ const SELF_DRIVING_STEPS = new Set<DropStepJson['type']>(['twapFromBalance', 'st
  * drop. So it is never sent a transaction, and never asked for a fee.
  */
 export function hookPosted(recipe: DropRecipeJson): boolean {
-  return recipe.steps.some((step) => step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook')
+  return recipe.steps.some(
+    (step) => step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook' || step.type === 'convertViaHook',
+  )
 }
 
 /**
@@ -258,6 +274,7 @@ export function tradesOf(recipe: DropRecipeJson): RecipeTrade[] {
         trades.push({ sellToken: lower(step.sellToken), appData: step.appData ?? COW_DROP_APP_DATA })
         break
       case 'paymentViaHook':
+      case 'convertViaHook':
         trades.push({ sellToken: lower(step.buyToken), appData: step.appData ?? COW_DROP_APP_DATA })
         break
       default:

@@ -99,6 +99,8 @@ export interface DropAddresses {
    * conditional order — `once` offers only the two extremes.
    */
   cooldownSteps?: Address
+  /** `BridgeSteps`: sends the drop's whole balance to another chain. Joined generation 2 late. */
+  bridgeSteps?: Address
   /**
    * `SellBalanceHandler`: the ComposableCoW handler a recipe registers to have its order posted
    * before activation. A handler rather than a step, so a recipe names it inside the params it
@@ -111,6 +113,11 @@ export interface DropAddresses {
    */
   paymentHandler?: Address
   hookPaymentSteps?: Address
+  /**
+   * `ConvertHandler`: `PaymentHandler` with the price left open too, for a gasless convert. Each
+   * order's minimum is signed by the recipe's pricer; its recipes approve through `HookPaymentSteps`.
+   */
+  convertHandler?: Address
   /**
    * `GPv2Settlement` and `ComposableCoW`. Not cow-drop's own contracts and not inputs to a drop
    * address — but they *are* constructor inputs to the step contracts, so they belong to the

@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 
 import { addActivity, listActivity, updateActivity, type ActivityEntry } from './activity.js'
 import { blockExplorer, cowExplorer, DEFAULT_CHAIN_ID } from './chain.js'
-import { keeperUrl } from './keeper.js'
+import { keeperNetworks, keeperUrl, viaKeeperBase } from './keeper.js'
 import { configuredKeeperBaseUrl } from './runtimeConfig.js'
 import { listDrops } from './storage.js'
 
@@ -94,21 +94,21 @@ export function describeEvent(event: KeeperEvent, label: string): ActivityEntry 
   }
 }
 
-/** Which chains to follow an owner on: the keeper's own list when a base URL is set, else the default. */
-async function ownerChains(): Promise<number[]> {
-  const base = configuredKeeperBaseUrl()
-  if (!base) return keeperUrl(DEFAULT_CHAIN_ID) ? [DEFAULT_CHAIN_ID] : []
-  try {
-    const response = await fetch(`${base.replace(/\/+$/, '')}/v1/networks`)
-    const body = (await response.json()) as { networks?: { chainId: number }[] }
-    return (body.networks ?? []).map((network) => network.chainId)
-  } catch {
-    return []
-  }
+/**
+ * The chains to follow the owner on, and the merged stream if the keeper has one. With no base URL, the
+ * owner is followed on the default chain alone; with an unreachable one, on none.
+ */
+async function keeperIndex(): Promise<{ base?: string; chains: number[]; events?: string }> {
+  if (!configuredKeeperBaseUrl()) return { chains: keeperUrl(DEFAULT_CHAIN_ID) ? [DEFAULT_CHAIN_ID] : [] }
+  return (await keeperNetworks().catch(() => null)) ?? { chains: [] }
 }
 
 /**
- * Follow the keeper for this browser's drops and the connected wallet's, one stream per chain.
+ * Follow the keeper for this browser's drops and the connected wallet's.
+ *
+ * Chains the base URL reaches share the keeper's merged stream. A stream per chain held one of the six
+ * connections a browser allows a host, and with six chains every other request to the keeper hung. A
+ * chain pointed elsewhere, or a keeper without the merged stream, still gets a stream of its own.
  *
  * Every new event lands in the activity history; `onNew` is called for those not seen before, which is
  * what raises a toast. Re-subscribes when the account or the saved drops change (`revision`).
@@ -136,31 +136,45 @@ export function useKeeperActivity(params: {
         byChain.set(chainId, existing)
         return existing
       }
+      const index = await keeperIndex()
       for (const drop of saved) entry(drop.chainId).drops.add(drop.address.toLowerCase())
-      if (account) for (const chainId of await ownerChains()) entry(chainId).owner = true
+      if (account) for (const chainId of index.chains) entry(chainId).owner = true
       if (cancelled) return
 
-      for (const [chainId, wanted] of byChain) {
-        const url = keeperUrl(chainId)
-        if (!url) continue
-        const query = new URLSearchParams()
-        for (const drop of wanted.drops) query.append('drop', drop)
-        if (wanted.owner && account) query.append('owner', account)
-        if ([...query.keys()].length === 0) continue
-
-        const source = new EventSource(`${url}/v1/events?${query.toString()}`)
+      const open = (url: string) => {
+        const source = new EventSource(url)
         for (const type of EVENT_TYPES) {
           source.addEventListener(type, (message) => {
             const event = JSON.parse((message as MessageEvent<string>).data) as KeeperEvent
             // Empty, not a stand-in: a drop this browser has no name for is named by its address at render
             // time, in one place, rather than having a fake name frozen into the record.
-            const label = labels.get(`${chainId}:${event.drop.toLowerCase()}`) ?? ''
+            const label = labels.get(`${event.chainId}:${event.drop.toLowerCase()}`) ?? ''
             const described = describeEvent(event, label)
             if (described && addActivity(described)) onNew.current(described)
           })
         }
         sources.push(source)
       }
+
+      const merged = new URLSearchParams()
+      for (const [chainId, wanted] of byChain) {
+        const url = keeperUrl(chainId)
+        if (!url) continue
+
+        if (index.events && index.base && viaKeeperBase(chainId, index.base)) {
+          // A chain the keeper does not serve has nothing to stream.
+          if (!index.chains.includes(chainId)) continue
+          for (const drop of wanted.drops) merged.append('drop', `${chainId}:${drop}`)
+          if (wanted.owner && account && !merged.has('owner')) merged.append('owner', account)
+          continue
+        }
+
+        const query = new URLSearchParams()
+        for (const drop of wanted.drops) query.append('drop', drop)
+        if (wanted.owner && account) query.append('owner', account)
+        if (query.toString() !== '') open(`${url}/v1/events?${query.toString()}`)
+      }
+      if (index.events && merged.toString() !== '') open(`${index.events}?${merged.toString()}`)
     })()
 
     return () => {

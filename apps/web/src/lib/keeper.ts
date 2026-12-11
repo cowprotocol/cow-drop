@@ -1,11 +1,11 @@
 import type { DropRecipeJson } from '@cowprotocol/cow-drop-sdk'
-import type { Address, Hex } from 'viem'
+import { keccak256, toBytes, type Address, type Hex } from 'viem'
 
 import { getDropChain, recipeExportScope, recipeExportTypedData } from '@cowprotocol/cow-drop-sdk'
 
 import { DEFAULT_CHAIN_ID } from './chain.js'
 import { configuredKeeperBaseUrl, configuredKeeperUrl, configuredKeeperUrls } from './runtimeConfig'
-import { COW_DROP_APP_DATA_DOCUMENT } from '@cowprotocol/cow-drop-sdk'
+import { COW_DROP_APP_DATA, COW_DROP_APP_DATA_DOCUMENT } from '@cowprotocol/cow-drop-sdk'
 
 /**
  * Talking to a keeper.
@@ -88,6 +88,7 @@ const MESSAGES: Record<string, string> = {
   // A convert drop names who may price it, and this keeper is not that address, so it could never
   // activate the drop. Set the pricer to the keeper — or leave it blank — and derive a new address.
   'cannot-price': 'this drop names a different pricer, so the keeper could never activate it',
+  'app-data-mismatch': "the keeper was sent an appData document that none of this drop's orders use",
 }
 
 /** The body as JSON, or undefined. An error response is not guaranteed to carry one. */
@@ -104,11 +105,10 @@ async function parse(response: Response): Promise<unknown> {
  * the server's own message otherwise.
  */
 function fail(response: Response, body: unknown): never {
-  const error = (body as { error?: string } | undefined)?.error
-  const message = (body as { message?: string } | undefined)?.message
-  throw new Error(
-    (error && MESSAGES[error]) ?? message ?? `keeper responded ${response.status}`,
-  )
+  const { error, message, detail } = (body ?? {}) as { error?: string; message?: string; detail?: string }
+  // The code is kept on a refusal with no sentence: "keeper responded 409" alone gives nothing to act on.
+  const fallback = `keeper responded ${response.status}${error ? ` (${error})` : ''}`
+  throw new Error((error && MESSAGES[error]) ?? message ?? detail ?? fallback)
 }
 
 /**
@@ -186,20 +186,24 @@ export async function keeperConvertHaircutBps(chainId?: number): Promise<number 
 export async function registerWithKeeper(params: {
   recipe: DropRecipeJson
   address: Address
+  /** appData the recipe commits to beyond the default, such as a post-hook that bridges. */
+  appDataDocuments?: readonly string[]
 }): Promise<KeeperDrop> {
   // The recipe's chain, not the wallet's: a bridged drop is registered with the keeper watching the
   // chain it will land on, which is the whole reason `keeperUrl` takes one.
   const base = keeperUrl(params.recipe.chainId)
   if (!base) throw new Error('no keeper is configured for chain ' + params.recipe.chainId)
 
+  // The order book rejects an appData hash it has never seen, and the keeper is what uploads it. The
+  // default goes only where an order carries it: the keeper refuses a document that matches nothing.
+  const carriesDefault = committedAppData(params.recipe).has(COW_DROP_APP_DATA.toLowerCase())
   const response = await fetch(`${base}/v1/drops`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    // The order book rejects an appData hash it has never seen, and the keeper is what uploads it.
     body: JSON.stringify({
       recipe: params.recipe,
       address: params.address,
-      appData: [COW_DROP_APP_DATA_DOCUMENT],
+      appData: [...(carriesDefault ? [COW_DROP_APP_DATA_DOCUMENT] : []), ...(params.appDataDocuments ?? [])],
     }),
   })
 
@@ -278,8 +282,11 @@ export interface KeeperDropList {
  */
 export async function listKeeperDrops(owner: Address, chainId?: number): Promise<KeeperDropList | null> {
   const base = keeperUrl(chainId)
-  if (!base) return null
+  return base ? listKeeperDropsAt(base, owner) : null
+}
 
+/** The same, from the keeper at `base`. */
+export async function listKeeperDropsAt(base: string, owner: Address): Promise<KeeperDropList> {
   const response = await fetch(`${base}/v1/drops?${new URLSearchParams({ owner }).toString()}`)
   // Before `fail`, which would reach for MESSAGES['not-found'] — "the keeper has no record of this
   // drop" — and say something actively wrong about a route that is simply absent.
@@ -290,6 +297,95 @@ export async function listKeeperDrops(owner: Address, chainId?: number): Promise
   const body = await parse(response)
   if (!response.ok) fail(response, body)
   return body as KeeperDropList
+}
+
+/**
+ * What the keeper behind the base URL serves: its chains, and its merged event stream when it has one.
+ *
+ * Null when no base URL is configured. Throws when the keeper does not answer, which is a different
+ * finding from serving nothing.
+ */
+export async function keeperNetworks(): Promise<{ base: string; chains: number[]; events?: string } | null> {
+  const base = configuredKeeperBaseUrl()?.replace(/\/+$/, '')
+  if (!base) return null
+  const body = (await parse(await fetch(`${base}/v1/networks`))) as {
+    networks?: { chainId: number }[]
+    events?: string
+  }
+  return {
+    base,
+    chains: (body.networks ?? []).map((network) => network.chainId),
+    ...(body.events ? { events: `${base}${body.events}` } : {}),
+  }
+}
+
+/** A keeper to ask, and the chain it answers for: null for the single keeper, whose answer names it. */
+export interface KeeperTarget {
+  url: string
+  chainId: number | null
+}
+
+/**
+ * Every keeper this page is configured with, one per chain: each chain the base URL's keeper serves,
+ * each chain with a URL of its own, and the single keeper. `baseFailed` when the base URL's keeper did
+ * not say which chains it serves, so their status is unknown rather than absent.
+ */
+export async function keeperTargets(): Promise<{ targets: KeeperTarget[]; baseFailed: boolean }> {
+  const trim = (url: string) => url.replace(/\/+$/, '')
+  const targets = new Map<string, number | null>()
+  const overrides = configuredKeeperUrls()
+  for (const [chainId, url] of Object.entries(overrides)) targets.set(trim(url), Number(chainId))
+
+  let baseFailed = false
+  try {
+    const networks = await keeperNetworks()
+    for (const chainId of networks?.chains ?? []) {
+      const url = keeperUrl(chainId)
+      if (url && !(chainId in overrides)) targets.set(url, chainId)
+    }
+  } catch {
+    baseFailed = true
+  }
+
+  const single = configuredKeeperUrl()
+  if (single && !targets.has(trim(single))) targets.set(trim(single), null)
+  return { targets: [...targets].map(([url, chainId]) => ({ url, chainId })), baseFailed }
+}
+
+/** Whether the keeper for `chainId` is reached through the base URL, rather than a URL of its own. */
+export function viaKeeperBase(chainId: number, base: string): boolean {
+  const network = getDropChain(chainId)?.network
+  return network !== undefined && keeperUrl(chainId) === `${base}/${network}`
+}
+
+/** The chain a keeper URL keeps, from its `/v1/about`. Throws when it does not answer. */
+export async function keeperChainAt(url: string): Promise<number | null> {
+  const about = (await parse(await fetch(`${url}/v1/about`))) as { chainId?: number } | undefined
+  return typeof about?.chainId === 'number' ? about.chainId : null
+}
+
+/**
+ * The appData hashes a recipe's orders carry, lowercased, with the keeper's defaults: a hook step that
+ * names none carries cow-drop's own. A hook's activation document is built by the keeper from its
+ * template, and a bridge places no order, so neither adds one.
+ */
+function committedAppData(recipe: DropRecipeJson): Set<string> {
+  const hooked = new Set<string>(['sellBalanceViaHook', 'paymentViaHook', 'convertViaHook'])
+  const hashes = recipe.steps.flatMap((step) => {
+    if ('appData' in step && step.appData) return [step.appData]
+    return hooked.has(step.type) ? [COW_DROP_APP_DATA] : []
+  })
+  return new Set(hashes.map((hash) => hash.toLowerCase()))
+}
+
+/**
+ * The appData hashes a recipe commits to that neither cow-drop's own document nor `documents` covers.
+ * The keeper needs the document behind every hash its orders carry, and only the hash is in the recipe.
+ */
+export function uncoveredAppData(recipe: DropRecipeJson, documents: readonly string[] = []): Hex[] {
+  const hashes = [COW_DROP_APP_DATA, ...documents.map((document) => keccak256(toBytes(document)))]
+  const known = new Set(hashes.map((hash) => hash.toLowerCase()))
+  return [...committedAppData(recipe)].filter((hash) => !known.has(hash)) as Hex[]
 }
 
 /** One recipe recovered from a keeper, with the documents needed to reimport it whole. */

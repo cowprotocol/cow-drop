@@ -108,6 +108,24 @@ export type DropStepJson =
       appData?: Hex
     }
   | {
+      /**
+       * `convert`, posted before activation; the order's own pre-hook activates the drop, and the
+       * pricer signs each order's minimum instead of activating with it.
+       */
+      type: 'convertViaHook'
+      buyToken: Address
+      receiver?: Address
+      pricer?: Address
+      validitySeconds: number | string
+      hookGasLimit?: number | string
+      appDataTemplate?: { prefix: string; suffix: string }
+      /** Required when the recipe has a guard, `once` or a cooldown. */
+      strict?: boolean
+      /** The appData of an order posted with no hook. Unused when strict. */
+      appData?: Hex
+      orderSalt?: Hex
+    }
+  | {
       type: 'payment'
       buyToken: Address
       /** In `buyToken` atoms. */
@@ -150,6 +168,29 @@ export type DropStepJson =
    */
   | { type: 'claimCooldown'; cooldownSeconds: number | string }
   | { type: 'wrapNative'; wrappedNative: Address; allowFailure?: boolean }
+  /** Send the whole balance of `inputToken` to `recipient` on another chain, through Across. */
+  | {
+      type: 'bridgeAcross'
+      spokePool: Address
+      inputToken: Address
+      outputToken: Address
+      destinationChainId: number | string
+      recipient: Address
+      /** What `recipient` gets per unit of input; the relayer keeps the rest: 0.999 pays it 0.1%. */
+      limitPrice: LimitPriceJson
+      fillDeadlineSeconds?: number | string
+    }
+  /** Burn the whole USDC balance through CCTP v2. `maxForwardFee` pays Circle to submit the mint. */
+  | {
+      type: 'bridgeCctp'
+      tokenMessenger: Address
+      usdc: Address
+      destinationDomain: number | string
+      recipient: Address
+      maxFeeBps?: number | string
+      maxForwardFee?: number | string
+      minFinalityThreshold?: number | string
+    }
   | { type: 'approveMax'; token: Address; spender: Address; allowFailure?: boolean }
   /**
    * Approve exactly the balance that arrived. The allowance counterpart of the other amount-dependent
@@ -284,7 +325,9 @@ export function compileRecipe(json: DropRecipeJson, deploymentOverride?: DropDep
         step.type === 'requireMinBalance' || step.type === 'requireTimeWindow' || step.type === 'requireCallResult',
     )
   const lax = json.steps.findIndex(
-    (step) => (step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook') && !step.strict,
+    (step) =>
+      (step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook' || step.type === 'convertViaHook') &&
+      !step.strict,
   )
   if (rechecked && lax !== -1) {
     throw new Error(
@@ -337,6 +380,8 @@ const ORDER_STEPS = new Set<DropStepJson['type']>([
   'stopLossFromBalance',
   'payment',
   'paymentViaHook',
+  // Reads the same activator-named token as a payment, so the two cannot share a recipe.
+  'convertViaHook',
 ])
 
 /**
@@ -442,6 +487,19 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
         validitySeconds: BigInt(step.validitySeconds),
         appData: step.appData,
       })
+    case 'convertViaHook':
+      return steps.convertViaHook(deployment, {
+        buyToken: step.buyToken,
+        receiver: step.receiver ?? owner,
+        owner,
+        pricer: step.pricer ?? '0x0000000000000000000000000000000000000000',
+        validitySeconds: BigInt(step.validitySeconds),
+        hookGasLimit: step.hookGasLimit === undefined ? undefined : BigInt(step.hookGasLimit),
+        appDataTemplate: step.appDataTemplate,
+        strict: step.strict,
+        appData: step.appData,
+        orderSalt: step.orderSalt,
+      })
     case 'payment':
       return steps.payment(deployment, {
         buyToken: step.buyToken,
@@ -484,6 +542,26 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
       })
     case 'wrapNative':
       return steps.wrapNative(deployment, step)
+    case 'bridgeAcross':
+      return steps.bridgeAcross(deployment, {
+        spokePool: step.spokePool,
+        inputToken: step.inputToken,
+        outputToken: step.outputToken,
+        destinationChainId: BigInt(step.destinationChainId),
+        recipient: step.recipient,
+        limitPrice: resolveLimitPrice(step.limitPrice),
+        fillDeadlineSeconds: step.fillDeadlineSeconds === undefined ? undefined : BigInt(step.fillDeadlineSeconds),
+      })
+    case 'bridgeCctp':
+      return steps.bridgeCctp(deployment, {
+        tokenMessenger: step.tokenMessenger,
+        usdc: step.usdc,
+        destinationDomain: Number(step.destinationDomain),
+        recipient: step.recipient,
+        maxFeeBps: step.maxFeeBps === undefined ? undefined : BigInt(step.maxFeeBps),
+        maxForwardFee: step.maxForwardFee === undefined ? undefined : BigInt(step.maxForwardFee),
+        minFinalityThreshold: step.minFinalityThreshold === undefined ? undefined : Number(step.minFinalityThreshold),
+      })
     case 'sweep':
       return steps.sweep(deployment, { token: step.token, to: step.to })
     case 'approveMax':

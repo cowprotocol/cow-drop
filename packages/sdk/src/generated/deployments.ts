@@ -44,9 +44,11 @@ export const GENERATIONS: Record<number, DropAddresses> = {
     paymentSteps: '0x8BA52FAcbeFCC97CB93ccfCB53e3f2204543EEe8',
     convertSteps: '0x6448aDEd8b22FD216ef3df6DbD4Eb64e523419a2',
     cooldownSteps: '0xa92B50b160e20554F9845BAaF52D42b70034657b',
+    bridgeSteps: '0x045ffB474f1F596189CADA6aBdd4a7B62579A4B0',
     sellBalanceHandler: '0x61CBDa9a385a57fb684C5789A9276Eefc2CFcC3D',
     paymentHandler: '0x7f14b1C0473771c234Ba07dC68b8c6C74912540E',
     hookPaymentSteps: '0x640F2f235610FfE0832eD65524AbA1768496f457',
+    convertHandler: '0xd14835Ce11c59a38F26FF377a46Fd2142FF3D774',
   },
 }
 
@@ -55,7 +57,7 @@ export const LATEST_GENERATION = 2
 
 /**
  * The latest generation's addresses.
- * Recorded from: chain 1, chain 100, chain 11155111, chain 8453.
+ * Recorded from: chain 1, chain 100, chain 11155111, chain 137, chain 42161, chain 56, chain 8453.
  */
 export const ADDRESSES = GENERATIONS[LATEST_GENERATION]!
 
