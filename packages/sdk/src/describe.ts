@@ -216,7 +216,7 @@ function registersSellBalance(
   call: { target: Address; callData: Hex; isDelegateCall: boolean },
   deployment: DropDeployment,
 ): StepContractName | undefined {
-  const handlers = [deployment.sellBalanceHandler, deployment.paymentHandler]
+  const handlers = [deployment.sellBalanceHandler, deployment.paymentHandler, deployment.convertHandler]
     .filter((handler) => handler !== undefined)
     .map((handler) => handler.toLowerCase())
   if (call.isDelegateCall || handlers.length === 0) return undefined

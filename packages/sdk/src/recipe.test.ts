@@ -200,18 +200,16 @@ describe('compileRecipe', () => {
     expect(() => compileRecipe({ ...swapRecipe(), version: 2 as 1 })).toThrow(/unsupported recipe version/)
   })
 
-  it('rejects an order that trades a token for itself', () => {
-    expect(() =>
-      compileRecipe(
-        swapOnArrival({
-          chainId: GNOSIS,
-          owner: OWNER,
-          sellToken: WXDAI,
-          buyToken: WXDAI,
-          limitPrice: { price: '1', sellDecimals: 18, buyDecimals: 18 },
-        }),
-      ),
-    ).toThrow(/cannot trade a token for itself/)
+  it('rejects an order that trades a token for itself, unless it carries hooks', () => {
+    const sameToken = {
+      chainId: GNOSIS,
+      owner: OWNER,
+      sellToken: WXDAI,
+      buyToken: WXDAI,
+      limitPrice: { price: '0.99', sellDecimals: 18, buyDecimals: 18 },
+    }
+    expect(() => compileRecipe(swapOnArrival(sameToken))).toThrow(/cannot trade a token for itself/)
+    expect(() => compileRecipe(swapOnArrival({ ...sameToken, activation: 'hook' }))).not.toThrow()
   })
 
   it('rejects an unsupported chain', () => {

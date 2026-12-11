@@ -15,7 +15,9 @@ export function DropRow({
   drop,
   currentAddress,
   pendingForget,
+  sending,
   onLoad,
+  onSend,
   onForget,
   onForgetRequest,
   onForgetCancel,
@@ -24,7 +26,10 @@ export function DropRow({
   currentAddress: string | null
   /** Whether this row's Forget was clicked and is waiting to be confirmed. */
   pendingForget: boolean
+  /** Whether this row is being handed to the keeper right now. */
+  sending: boolean
   onLoad: (recipe: DropRecipeJson) => void
+  onSend: (drop: MergedDrop) => void
   onForget: (drop: MergedDrop) => void
   onForgetRequest: (key: string) => void
   onForgetCancel: () => void
@@ -68,6 +73,11 @@ export function DropRow({
       {readOnly ? null : (
         <div className="saved-actions">
           <button onClick={() => onLoad(drop.saved!.recipe)}>Load</button>
+          {drop.canSend ? (
+            <button onClick={() => onSend(drop)} disabled={sending}>
+              {sending ? 'Sending…' : sendLabel(drop)}
+            </button>
+          ) : null}
           {/*
             Straight to the card, without loading the drop first. Sharing one of these is a thing you
             do *to* a row — asking someone to pay it — and routing that through Load meant replacing
@@ -98,7 +108,7 @@ export function DropRow({
             downloaded <code>.drop.json</code>, whatever the drop holds now or receives later is out of
             reach for good.
           </p>
-          {drop.saved?.keeper ? (
+          {drop.saved?.keeper || drop.keeper ? (
             <p>
               The keeper also keeps this drop, and telling it to stop needs the recipe you are about to
               delete.
@@ -119,18 +129,33 @@ export function DropRow({
   )
 }
 
+/** What the send button says: a drop the keeper lost or you paused goes back, the rest go for the first time. */
+function sendLabel(drop: MergedDrop): string {
+  if (drop.keeperState === 'held') return 'Resume keeper'
+  if (drop.keeperState === 'missing') return 'Send again'
+  return 'Send to keeper'
+}
+
+/**
+ * Green while watched, amber where sending it would help, red where it was sent and lost. Dashed for
+ * unreachable, which is not knowing rather than a finding, and muted where there is nothing to do.
+ */
 function tagClass(drop: MergedDrop): string {
-  if (drop.keeperState === 'missing') return 'warn'
-  // Muted for the states that are "nothing to do here": never sent, out of this keeper's scope, or a
-  // row this browser cannot act on at all.
-  if (drop.keeperState === 'none' || drop.keeperState === 'other-chain' || drop.keeperState === 'keeper-only') {
-    return 'muted'
+  switch (drop.keeperState) {
+    case 'watching':
+      return 'ok'
+    case 'missing':
+      return 'error'
+    case 'none':
+      return 'warn'
+    case 'unreachable':
+      return 'unknown'
+    case 'held':
+      // Paused by you is a door still open; retired for a terminal reason, no re-registering helps.
+      return isResumable(drop.keeper?.retiredReason) ? 'warn' : 'muted'
+    default:
+      return 'muted'
   }
-  if (drop.keeperState === 'unchecked') return 'muted'
-  // Retired for a terminal reason is the same "nothing to do here": no amount of re-registering brings
-  // it back. Retired because *you* stopped it keeps full weight, because that one is a door still open.
-  if (drop.keeperState === 'held' && !isResumable(drop.keeper?.retiredReason)) return 'muted'
-  return ''
 }
 
 /**

@@ -108,6 +108,24 @@ export type DropStepJson =
       appData?: Hex
     }
   | {
+      /**
+       * `convert`, posted before activation; the order's own pre-hook activates the drop, and the
+       * pricer signs each order's minimum instead of activating with it.
+       */
+      type: 'convertViaHook'
+      buyToken: Address
+      receiver?: Address
+      pricer?: Address
+      validitySeconds: number | string
+      hookGasLimit?: number | string
+      appDataTemplate?: { prefix: string; suffix: string }
+      /** Required when the recipe has a guard, `once` or a cooldown. */
+      strict?: boolean
+      /** The appData of an order posted with no hook. Unused when strict. */
+      appData?: Hex
+      orderSalt?: Hex
+    }
+  | {
       type: 'payment'
       buyToken: Address
       /** In `buyToken` atoms. */
@@ -307,7 +325,9 @@ export function compileRecipe(json: DropRecipeJson, deploymentOverride?: DropDep
         step.type === 'requireMinBalance' || step.type === 'requireTimeWindow' || step.type === 'requireCallResult',
     )
   const lax = json.steps.findIndex(
-    (step) => (step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook') && !step.strict,
+    (step) =>
+      (step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook' || step.type === 'convertViaHook') &&
+      !step.strict,
   )
   if (rechecked && lax !== -1) {
     throw new Error(
@@ -360,6 +380,8 @@ const ORDER_STEPS = new Set<DropStepJson['type']>([
   'stopLossFromBalance',
   'payment',
   'paymentViaHook',
+  // Reads the same activator-named token as a payment, so the two cannot share a recipe.
+  'convertViaHook',
 ])
 
 /**
@@ -464,6 +486,19 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
         pricer: step.pricer ?? '0x0000000000000000000000000000000000000000',
         validitySeconds: BigInt(step.validitySeconds),
         appData: step.appData,
+      })
+    case 'convertViaHook':
+      return steps.convertViaHook(deployment, {
+        buyToken: step.buyToken,
+        receiver: step.receiver ?? owner,
+        owner,
+        pricer: step.pricer ?? '0x0000000000000000000000000000000000000000',
+        validitySeconds: BigInt(step.validitySeconds),
+        hookGasLimit: step.hookGasLimit === undefined ? undefined : BigInt(step.hookGasLimit),
+        appDataTemplate: step.appDataTemplate,
+        strict: step.strict,
+        appData: step.appData,
+        orderSalt: step.orderSalt,
       })
     case 'payment':
       return steps.payment(deployment, {

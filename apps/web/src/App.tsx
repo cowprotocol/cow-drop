@@ -19,7 +19,7 @@ import {
   readAccount,
 } from './lib/chain.js'
 import { watchModalAccount } from './lib/wallet.js'
-import { noteBridgeDrop } from './lib/bridgeOut.js'
+import { noteDrop } from './lib/receivers.js'
 import { TABS, parseRoute, routeHash } from './lib/route.js'
 import { saveDrop } from './lib/storage.js'
 import { useExternalRoute, useRoute, writeHash } from './lib/useRoute.js'
@@ -32,7 +32,7 @@ import { ShareTab } from './tabs/ShareTab.js'
 import { SdkTab } from './tabs/SdkTab.js'
 
 /**
- * The shell: the error banner, the beta notice, the header and wallet, the tab bar. Nothing about
+ * The shell: the page-level error, the beta notice, the header and wallet, the tab bar. Nothing about
  * recipes.
  *
  * It owns only what is genuinely shared across tabs — the connected account, the page-level error, the
@@ -53,8 +53,8 @@ export function App() {
    */
   const [imported, setImported] = useState<DropRecipeJson | null>(() => {
     const initial = parseRoute(window.location.hash)
-    // Noted before the builder reads `imported`, so a swap recipe finds the bridge drop it pays.
-    noteBridgeDrop(initial.companion)
+    // Noted before the builder reads `imported`, so a swap recipe finds the drop it pays.
+    initial.companions.forEach(noteDrop)
     return initial.recipe
   })
   /**
@@ -138,7 +138,7 @@ export function App() {
     // the builder as well, so "Change it" on the Bridge tab lands on the recipe you were funding
     // rather than on an empty form.
     if (next.tab === 'bridge') setBridgeRecipe(next.recipe)
-    noteBridgeDrop(next.companion)
+    next.companions.forEach(noteDrop)
     setImported(next.recipe)
   })
 
@@ -164,8 +164,8 @@ export function App() {
       // the wallet's `chainChanged` drag the page back would silently discard their network choice.
       setAccount(await connect(connectChainId))
     } catch (cause) {
-      // Closing the modal is a decision, not a failure. Reporting it as an error banner would put a
-      // red box on the page for choosing not to connect.
+      // Closing the modal is a decision, not a failure. Reporting it as an error would put a red toast
+      // on the page for choosing not to connect.
       if (!isUserRejection(cause)) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setConnecting(false)
@@ -203,7 +203,7 @@ export function App() {
             <span>cow-drop</span>
           </a>
           {/* The page a payer funds from, so the one that most needs to say nothing will activate. */}
-          <KeeperNotice chainId={route.recipe?.chainId ?? connectChainId} />
+          <KeeperNotice chainId={route.recipe?.chainId ?? connectChainId} recipe={route.recipe ?? undefined} />
           <ShareTab recipe={route.recipe} />
           <BuildInfo />
         </main>
@@ -215,25 +215,15 @@ export function App() {
   return (
     <>
       {/*
-        Ahead of `main`, and so ahead of the error banner too: it is full-bleed, and the page column
+        Ahead of `main`: it is full-bleed, and the page column
         would otherwise clip it. Said once, in the shell, so it is on screen whichever tab the URL
         opens on rather than only on About — the one tab nobody funding a drop has to visit.
       */}
       <BetaNotice />
 
       <main>
-        {/*
-          Top level on purpose. This used to live inside the status section, which meant any gate that
-          hid that section also swallowed every error it was supposed to explain.
-        */}
-        {error && (
-          <p className="error banner" role="alert">
-            {error}
-          </p>
-        )}
-
         {/* For the chain on the bench, since that is the keeper a drop built here is handed to. */}
-        <KeeperNotice chainId={drop?.recipe.chainId ?? connectChainId} />
+        <KeeperNotice chainId={drop?.recipe.chainId ?? connectChainId} recipe={drop?.recipe} />
 
         <header>
           <div className="brand">
@@ -259,11 +249,10 @@ export function App() {
             <DropBadge
               recipe={drop.recipe}
               address={drop.address}
-              revision={dropsRevision}
               onRemember={() => {
                 saveDrop({ address: drop.address, recipe: drop.recipe })
-                // The bridge drop it pays, without which its proceeds could sit there unreachable.
-                if (drop.bridge) saveDrop(drop.bridge)
+                // The drop it pays, without which its proceeds could sit there unreachable.
+                for (const next of drop.downstream ?? []) saveDrop(next)
                 /*
                  * Announce it, or nothing re-reads. Saving from here is a real save — the same one
                  * the Drops tab lists and the switcher above offers — and without this the drop you
@@ -379,13 +368,15 @@ export function App() {
               setError(null)
               navigate('recipes')
             }}
+            onError={setError}
           />
         )}
         {route.tab === 'about' && <AboutTab />}
         {route.tab === 'sdk' && <SdkTab />}
         <BuildInfo />
       </main>
-      <Toasts toasts={toasts} onDismiss={dismissToast} />
+      {/* The page-level error too, owned here so no gate on any tab can hide it. */}
+      <Toasts toasts={toasts} onDismiss={dismissToast} error={error} onDismissError={() => setError(null)} />
     </>
   )
 }

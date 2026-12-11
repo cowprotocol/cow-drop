@@ -1,8 +1,8 @@
-import { keccak256, toBytes, type Address, type Hex } from 'viem'
+import { formatUnits, keccak256, toBytes, type Address, type Hex } from 'viem'
 
 import { acrossStep, type AcrossRoute } from './across.js'
-import { bridgeActivationHook } from './bridgeOut.js'
 import { cctpStep, cctpUsdc, type CctpRoute } from './cctp.js'
+import { dropActivationHook } from './dropActivation.js'
 import { LATEST_GENERATION, getDeployment } from './generated/deployments.js'
 import { hookAppDataTemplate, postHookAppDataDocument, type AppDataHook } from './hookOrder.js'
 import { compileRecipe, type DropRecipeJson, type LimitPriceJson } from './recipe.js'
@@ -115,9 +115,9 @@ export interface SwapOnArrivalParams extends RecipeGuards {
     haircutBps?: number
   }
   /**
-   * Hooks the solver runs after the trade, such as `bridgeActivationHook` when `receiver` is a bridge
-   * drop. Every order carries them, so they replace `appData`: register `postHookAppDataDocument`
-   * with the keeper.
+   * Hooks the solver runs after the trade, such as `dropActivationHook` when `receiver` is another
+   * drop (`swapIntoDrop` builds that). Every order carries them, so they replace `appData`: register
+   * `postHookAppDataDocument` with the keeper.
    */
   postHooks?: AppDataHook[]
 }
@@ -456,6 +456,14 @@ export interface ConvertOnArrivalParams extends Omit<RecipeGuards, 'minAmount'> 
   validitySeconds?: number
   label?: string
   appData?: Hex
+  /**
+   * `'hook'` posts each arrival's order before the drop is activated, so nobody sends an activation
+   * transaction: build it with `buildHookConvertOrder`, which the pricer signs instead of activating.
+   * `appData` is then ignored, since the document is built around the hook.
+   */
+  activation?: 'transaction' | 'hook'
+  /** Run after each trade, e.g. `dropActivationHook` for orders paying another drop. See `convertIntoDrop`. */
+  postHooks?: AppDataHook[]
 }
 
 /**
@@ -470,6 +478,13 @@ export interface ConvertOnArrivalParams extends Omit<RecipeGuards, 'minAmount'> 
  * nothing to measure.
  */
 export function convertOnArrival(params: ConvertOnArrivalParams): DropRecipeJson {
+  const postHooks = params.postHooks ?? []
+  // Every order carries the post-hooks: a hook-free one under this hash, a hooked one in its template.
+  const appData = postHooks.length > 0 ? keccak256(toBytes(postHookAppDataDocument(postHooks))) : params.appData
+  const paymentSteps = getDeployment(params.chainId).paymentSteps
+  if (params.activation === 'hook' && postHooks.length > 0 && !paymentSteps) {
+    throw new Error('this generation has no PaymentSteps for a gasless convert to activate through')
+  }
   return {
     version: 1,
     generation: LATEST_GENERATION,
@@ -481,14 +496,34 @@ export function convertOnArrival(params: ConvertOnArrivalParams): DropRecipeJson
     once: false,
     steps: [
       ...timeGuards(params),
-      {
-        type: 'convert',
-        buyToken: params.buyToken,
-        receiver: params.receiver ?? params.owner,
-        pricer: params.pricer ?? '0x0000000000000000000000000000000000000000',
-        validitySeconds: params.validitySeconds ?? 30 * 60,
-        appData: params.appData ?? COW_DROP_APP_DATA,
-      },
+      params.activation === 'hook'
+        ? {
+            type: 'convertViaHook',
+            buyToken: params.buyToken,
+            receiver: params.receiver ?? params.owner,
+            pricer: params.pricer ?? '0x0000000000000000000000000000000000000000',
+            validitySeconds: params.validitySeconds ?? 30 * 60,
+            // A time window is a guard, and a guard only holds on every order if the step is strict.
+            ...(timeGuards(params).length > 0 ? { strict: true } : {}),
+            ...(postHooks.length > 0 && paymentSteps
+              ? {
+                  appDataTemplate: hookAppDataTemplate({
+                    deployment: getDeployment(params.chainId),
+                    target: paymentSteps,
+                    postHooks,
+                  }),
+                  appData,
+                }
+              : {}),
+          }
+        : {
+            type: 'convert',
+            buyToken: params.buyToken,
+            receiver: params.receiver ?? params.owner,
+            pricer: params.pricer ?? '0x0000000000000000000000000000000000000000',
+            validitySeconds: params.validitySeconds ?? 30 * 60,
+            appData: appData ?? COW_DROP_APP_DATA,
+          },
     ],
   }
 }
@@ -579,6 +614,96 @@ export function bridgeOnArrival(params: BridgeOnArrivalParams): DropRecipeJson {
   }
 }
 
+export interface SwapIntoDropParams extends Omit<SwapOnArrivalParams, 'receiver' | 'postHooks'> {
+  /** The drop the orders pay, on the same chain. Each order activates it from its post-hook. */
+  receiver: DropRecipeJson
+  postHookGasLimit?: bigint
+}
+
+export interface SwapIntoDrop {
+  recipe: DropRecipeJson
+  /** Register these with the keeper alongside `recipe`: the pre-image of its committed appData. */
+  appDataDocuments: string[]
+}
+
+/**
+ * A swap whose orders pay another drop and activate it, so the solver runs both.
+ *
+ * `sellToken` may equal `buyToken`. The order then only moves the tokens, and the solver takes the
+ * hooks' gas out of them: that is how a drop that only bridges is run without a transaction.
+ */
+export function swapIntoDrop(params: SwapIntoDropParams): SwapIntoDrop {
+  const { receiver, postHookGasLimit, ...swap } = params
+  if (receiver.chainId !== params.chainId) {
+    throw new Error('an order can only pay and activate a drop on its own chain')
+  }
+  const postHooks = [dropActivationHook({ receiver, paidIn: params.buyToken, gasLimit: postHookGasLimit })]
+  return {
+    recipe: swapOnArrival({ ...swap, receiver: compileRecipe(receiver).address, postHooks }),
+    appDataDocuments: [postHookAppDataDocument(postHooks)],
+  }
+}
+
+export interface ConvertIntoDropParams extends Omit<ConvertOnArrivalParams, 'receiver' | 'postHooks'> {
+  /** The drop the orders pay, on the same chain. Each order activates it from its post-hook. */
+  receiver: DropRecipeJson
+  postHookGasLimit?: bigint
+}
+
+/**
+ * A convert whose orders pay another drop and activate it, so the solver runs both. With a gasless
+ * convert in front of a bridge drop, nothing on that chain needs a transaction.
+ */
+export function convertIntoDrop(params: ConvertIntoDropParams): SwapIntoDrop {
+  const { receiver, postHookGasLimit, ...convert } = params
+  if (receiver.chainId !== params.chainId) {
+    throw new Error('an order can only pay and activate a drop on its own chain')
+  }
+  const postHooks = [dropActivationHook({ receiver, paidIn: params.buyToken, gasLimit: postHookGasLimit })]
+  return {
+    recipe: convertOnArrival({ ...convert, receiver: compileRecipe(receiver).address, postHooks }),
+    appDataDocuments: [postHookAppDataDocument(postHooks)],
+  }
+}
+
+export interface ActivateOnArrivalParams extends RecipeGuards {
+  chainId: number
+  owner: Address
+  salt?: Hex
+  label?: string
+  /** The drop to pass arrivals to and activate: same chain, reusable, and not a convert drop. */
+  receiver: DropRecipeJson
+  /** What arrives and is passed on, which should be what `receiver` acts on. */
+  token: Address
+  /** The most the solver may keep for the gas, in bps of what each order moves. */
+  maxFeeBps: number
+  /** Order lifetime. Defaults to 30 minutes. */
+  validitySeconds?: number
+  /** Gas for `receiver`'s run, which its own steps decide. The solver is paid for it out of `token`. */
+  postHookGasLimit?: bigint
+}
+
+/**
+ * Activate another drop with no transaction: whatever lands here is passed on to `receiver` by a
+ * same-token order, whose solver activates `receiver` from the post-hook and takes the gas out of the
+ * tokens. `receiver` can be any drop that runs on plain activation, steps of your own included.
+ */
+export function activateOnArrival(params: ActivateOnArrivalParams): SwapIntoDrop {
+  const { token, maxFeeBps, ...rest } = params
+  if (!Number.isInteger(maxFeeBps) || maxFeeBps <= 0 || maxFeeBps >= 10_000) {
+    throw new Error('maxFeeBps must be a whole number of bps, from 1 to 9999')
+  }
+  return swapIntoDrop({
+    ...rest,
+    label: params.label ?? 'activate on arrival',
+    sellToken: token,
+    buyToken: token,
+    // One token on both sides, so its decimals cancel: the price is the share passed on.
+    limitPrice: { price: formatUnits(BigInt(10_000 - maxFeeBps), 4), sellDecimals: 0, buyDecimals: 0 },
+    activation: 'hook',
+  })
+}
+
 export interface SwapThenBridgeParams extends Omit<SwapOnArrivalParams, 'buyToken' | 'receiver' | 'postHooks'> {
   route: BridgeRoute
   /** The bridge drop's own floor. Defaults to `minAmount` when nothing is swapped. */
@@ -598,12 +723,11 @@ export interface SwapThenBridge {
 /**
  * Swap into the bridged token and bridge it, or only bridge when there is nothing to swap.
  *
- * Two drops: the swap pays the bridge drop, and its orders activate that drop from a post-hook, so
- * the solver pays for the bridge too. Register both with the keeper, which activates the bridge drop
- * itself if a solver ever skips the hook.
+ * Two drops, through `swapIntoDrop`: the solver pays for the bridge too. Register both with the
+ * keeper, which activates the bridge drop itself if a solver ever skips the hook.
  */
 export function swapThenBridge(params: SwapThenBridgeParams): SwapThenBridge {
-  const { route, bridgeMinAmount, postHookGasLimit, ...swap } = params
+  const { route, bridgeMinAmount, ...swap } = params
   const bridgedToken = bridgeInputToken(params.chainId, route)
   const same = params.sellToken.toLowerCase() === bridgedToken.toLowerCase()
 
@@ -618,24 +742,11 @@ export function swapThenBridge(params: SwapThenBridgeParams): SwapThenBridge {
   })
   if (same) return { bridge, appDataDocuments: [] }
 
-  const compiled = compileRecipe(bridge)
-  const postHooks = [
-    bridgeActivationHook({
-      deployment: compiled.deployment,
-      owner: params.owner,
-      setupData: compiled.setupData,
-      gasLimit: postHookGasLimit,
-    }),
-  ]
-  return {
-    bridge,
-    swap: swapOnArrival({
-      ...swap,
-      label: params.label ?? `swap then bridge to ${route.destinationChainId}`,
-      buyToken: bridgedToken,
-      receiver: compiled.address,
-      postHooks,
-    }),
-    appDataDocuments: [postHookAppDataDocument(postHooks)],
-  }
+  const paying = swapIntoDrop({
+    ...swap,
+    label: params.label ?? `swap then bridge to ${route.destinationChainId}`,
+    buyToken: bridgedToken,
+    receiver: bridge,
+  })
+  return { bridge, swap: paying.recipe, appDataDocuments: paying.appDataDocuments }
 }

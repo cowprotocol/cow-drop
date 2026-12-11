@@ -6,6 +6,7 @@ import {
   buildHookPaymentOrder,
   compileRecipe,
   COW_VAULT_RELAYER,
+  findHookConvert,
   findHookPayment,
   findSellBalanceOrders,
   hookNeeded,
@@ -162,6 +163,9 @@ export async function readMissingForRecipe(compiled: CompiledRecipe): Promise<st
   }
   if (deployment.paymentHandler && findHookPayment(deployment, compiled.setupData)) {
     handlers.push({ name: 'PaymentHandler', address: deployment.paymentHandler })
+  }
+  if (deployment.convertHandler && findHookConvert(deployment, compiled.setupData)) {
+    handlers.push({ name: 'ConvertHandler', address: deployment.convertHandler })
   }
 
   return readMissing(deployment.chainId, [
@@ -399,7 +403,14 @@ async function readRelayerAllowance(chainId: number, token: Address, drop: Addre
 
 /** Whether the recipe's order is posted before activation and activates the drop from its pre-hook. */
 export function isHookActivated(recipe: DropRecipeJson): boolean {
-  return recipe.steps.some((step) => step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook')
+  return recipe.steps.some(
+    (step) => step.type === 'sellBalanceViaHook' || step.type === 'paymentViaHook' || step.type === 'convertViaHook',
+  )
+}
+
+/** Whether the recipe is a gasless convert, whose orders only its pricer can price. */
+export function isHookConvert(recipe: DropRecipeJson): boolean {
+  return recipe.steps.some((step) => step.type === 'convertViaHook')
 }
 
 /**
@@ -417,6 +428,9 @@ export async function postHookOrder(params: {
   /** The appData a follow-up order commits to, when it is not one the order book already knows. */
   appDataDocuments?: readonly string[]
 }): Promise<string> {
+  if (isHookConvert(params.recipe)) {
+    throw new Error('a gasless convert is priced by its pricer, the keeper: hand it to the keeper to post its orders')
+  }
   const compiled = compileRecipe(params.recipe)
   const base = {
     deployment: compiled.deployment,

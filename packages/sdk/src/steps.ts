@@ -19,6 +19,7 @@ import {
   COMPOSABLE_COW_CREATE_ABI,
   COW_VAULT_RELAYER,
   MARK_RAN_ABI,
+  encodeHookConvertData,
   encodeHookPaymentData,
   encodeSellBalanceData,
   hookAppDataTemplate,
@@ -108,6 +109,26 @@ export interface PaymentViaHookParams {
   /** The price, in `buyToken` atoms: the least the receiver gets, whatever is sold. */
   buyAmount: bigint
   receiver: Address
+  /** The furthest an order's deadline may sit from the block it settles in. */
+  validitySeconds: bigint
+  /** Gas forwarded to the activation hook. Ignored when `appDataTemplate` is given. */
+  hookGasLimit?: bigint
+  appDataTemplate?: AppDataTemplate
+  /** As for `sellBalanceViaHook`: set it whenever the recipe has a guard, `once` or a cooldown. */
+  strict?: boolean
+  /** The appData of an order posted with no hook. Defaults to cow-drop's own. Unused when strict. */
+  appData?: Hex
+  orderSalt?: Hex
+}
+
+export interface ConvertViaHookParams {
+  /** The token everything is converted into. */
+  buyToken: Address
+  receiver: Address
+  /** The recipe's owner, who may price an order in the pricer's place. */
+  owner: Address
+  /** Whose signature prices each order. Zero lets anyone name the minimum. */
+  pricer: Address
   /** The furthest an order's deadline may sit from the block it settles in. */
   validitySeconds: bigint
   /** Gas forwarded to the activation hook. Ignored when `appDataTemplate` is given. */
@@ -271,9 +292,10 @@ export interface StopLossFromBalanceParams {
 }
 
 /**
- * An order selling a token for itself is invalid — TWAP's own `validate` rejects it and GPv4 would
- * too. Caught here so it fails while authoring rather than at activation, which for a committed recipe
- * means a drop address that can never run.
+ * An order selling a token for itself only moves it, which is worth a solver's gas only when the order
+ * carries hooks, and TWAP's own `validate` rejects it. So every order step refuses it except
+ * `sellBalanceViaHook`, whose orders always carry hooks. Caught here so it fails while authoring rather
+ * than at activation, which for a committed recipe means a drop address that can never run.
  */
 function assertDistinctTokens(sellToken: Address, buyToken: Address): void {
   if (sellToken.toLowerCase() === buyToken.toLowerCase()) {
@@ -337,7 +359,6 @@ export const steps = {
     if (!deployment.sellBalanceHandler) {
       throw new Error('this generation has no SellBalanceHandler; sellBalanceViaHook needs generation 2 or later')
     }
-    assertDistinctTokens(params.sellToken, params.buyToken)
     if (params.validitySeconds <= 0n) throw new Error('validitySeconds must be greater than zero')
 
     const appDataTemplate =
@@ -436,6 +457,67 @@ export const steps = {
           abi: COMPOSABLE_COW_CREATE_ABI,
           functionName: 'create',
           args: [{ handler: paymentHandler, salt: params.orderSalt ?? ZERO_BYTES32, staticInput }, true],
+        }),
+      }),
+    ]
+  },
+
+  /**
+   * `convert`, with the order posted before activation: "sell whatever lands here for `buyToken`", and
+   * nobody sends an activation transaction.
+   *
+   * The same two calls as `paymentViaHook`, registering `ConvertHandler` instead: approve the relayer
+   * for whichever token the order's hook names, and register the handler, which takes each order's
+   * minimum from the pricer's signature. Build the order to post with `buildHookConvertOrder`.
+   */
+  convertViaHook(
+    deployment: Pick<DropDeployment, 'hookPaymentSteps' | 'convertHandler' | 'paymentSteps' | 'composableCow' | 'executor'>,
+    params: ConvertViaHookParams,
+  ): DropCall[] {
+    const { hookPaymentSteps, convertHandler, paymentSteps } = deployment
+    if (!hookPaymentSteps || !convertHandler || !paymentSteps) {
+      throw new Error('this generation has no ConvertHandler; convertViaHook needs it deployed')
+    }
+    if (params.validitySeconds <= 0n) throw new Error('validitySeconds must be greater than zero')
+    if (params.receiver.toLowerCase() === ZERO_ADDRESS) {
+      throw new Error('a convert needs a receiver; the zero address would leave the tokens in the drop')
+    }
+
+    // The hook goes through `PaymentSteps.activatePayment`, which is what carries the sell token.
+    const appDataTemplate =
+      params.appDataTemplate ??
+      hookAppDataTemplate({ deployment, gasLimit: params.hookGasLimit, target: paymentSteps })
+    if (!appDataTemplate.prefix.endsWith('0x')) {
+      throw new Error('the appData template prefix must end in "0x", where the hook calldata begins')
+    }
+
+    const strict = params.strict ?? false
+    const staticInput = encodeHookConvertData({
+      buyToken: params.buyToken,
+      receiver: params.receiver,
+      owner: params.owner,
+      pricer: params.pricer,
+      validitySeconds: params.validitySeconds,
+      strict,
+      appData: params.appData ?? COW_DROP_APP_DATA,
+      appDataTemplate,
+    })
+
+    return [
+      stepCall(
+        hookPaymentSteps,
+        encodeFunctionData({
+          abi: HOOK_PAYMENT_STEPS_ABI,
+          functionName: 'approvePayment',
+          args: [params.buyToken, params.receiver, strict ? convertHandler : ZERO_ADDRESS],
+        }),
+      ),
+      steps.raw({
+        target: deployment.composableCow,
+        callData: encodeFunctionData({
+          abi: COMPOSABLE_COW_CREATE_ABI,
+          functionName: 'create',
+          args: [{ handler: convertHandler, salt: params.orderSalt ?? ZERO_BYTES32, staticInput }, true],
         }),
       }),
     ]

@@ -308,6 +308,17 @@ token.
 A payment made in `buyToken` itself has no order to place: activating with that token forwards the
 balance to the receiver, which takes a transaction.
 
+### `ConvertHandler` — a payment with no committed price
+
+A convert recipe commits to `buyToken` and a pricer, and no amount. The order's `buyAmount` is the
+minimum, so the handler needs someone to vouch for it: the offchain input carries the pricer's (or the
+owner's) EIP-712 signature over `ConvertPrice(drop, orderHash)`, and `verify` refuses the order
+without it. Lowering the minimum changes the order hash, and the drop is in the digest, so a signature
+fits one order on one drop. A zero pricer lets anyone price, as plain `convert` does.
+
+It reuses the payment's hook and step (`PaymentSteps.activatePayment`, `HookPaymentSteps.approvePayment`):
+once the order names the token, activation is the same. Like the payment, it wraps no native balance.
+
 ## Build settings are load-bearing
 
 `foundry.toml` must stay byte-identical to cow-shed's (`solc 0.8.30`, `via_ir`,
@@ -335,6 +346,7 @@ addresses cow-shed#79 records as live on Gnosis is proof it reproduces the canon
 | `steps/StopLossSteps.t.sol` | The stop-loss step, the deadline running from activation, and the thirteen-word `StopLossData` layout. |
 | `steps/ComposableBase.t.sol` | The half `TwapSteps` does not reach: `divisor == 1`, and a zero value factory routing to plain `create`. Uses a throwaway handler so the branch a future step will take does not ship unexercised. |
 | `handlers/SellBalanceHandler.t.sol` | Every refusal, both appData modes, a recipe that is not the drop's, and the recipe surviving a second run. A second suite starts from a drop activated in an earlier transaction: its order is refused without the hook, and when a guard makes the hook revert. Each runs the activation and the check in one transaction, since that is what the mark is about. |
+| `handlers/ConvertHandler.t.sol` | A minimum signed by the pricer or the owner, refused when unsigned, signed by a stranger, lowered after signing or replayed on another drop; no pricer; the shared field checks and strict mode. |
 | `handlers/PaymentHandler.t.sol` | The same for the any-token handler, plus a hook naming the wrong token, a second token arriving later, and a payment in the buy token being forwarded. |
 | `DropGnosisFork.t.sol` | Against the real Gnosis deployments. Skipped unless `GNOSIS_RPC_URL` is set. |
 

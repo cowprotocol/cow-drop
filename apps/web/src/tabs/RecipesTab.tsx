@@ -1,14 +1,19 @@
 import {
   CCTP_CHAINS,
+  DEFAULT_POST_HOOK_GAS_LIMIT,
   DROP_CHAINS,
   LATEST_GENERATION,
+  activateOnArrival,
+  bridgeOnArrival,
   compileRecipe,
+  convertIntoDrop,
   convertOnArrival,
   getDropChain,
+  hookActivationBlocker,
   paymentRequest,
   stopLossOnArrival,
+  swapIntoDrop,
   swapOnArrival,
-  swapThenBridge,
   twapOnArrival,
   type DropRecipeJson,
   type DropStepJson,
@@ -31,6 +36,7 @@ import { applySlippage, quoteMarketPrice, type MarketQuote } from '../lib/quote.
 import {
   activateDrop,
   isHookActivated,
+  isHookConvert,
   postHookOrder,
   postPlacedOrders,
   forgetChainReadiness,
@@ -46,13 +52,23 @@ import {
   bridgeStepOf,
   bridgedToken,
   describeBridge,
-  findBridgeDrop,
   isTestnet,
-  noteBridgeDrop,
-  pairOf,
   toBridgeRoute,
   type BridgeForm,
 } from '../lib/bridgeOut.js'
+import {
+  consumedToken,
+  describeDrop,
+  downstreamOf,
+  feeBps,
+  feePercentOfPrice,
+  findPayableDrop,
+  noteDrop,
+  payeeOf,
+  postHookGasOf,
+  type Hop,
+  type KnownDrop,
+} from '../lib/receivers.js'
 import { GNOSIS_TOKENS } from '../lib/tokens.js'
 import { fetchTokenList, findToken, type TokenInfo } from '../lib/tokenList.js'
 import { NetworkPicker } from '../components/NetworkPicker.js'
@@ -73,7 +89,9 @@ import { RecipeJson } from '../components/RecipeJson.js'
 import { StepBuilder } from '../components/StepBuilder.js'
 import { TerminalPanel } from '../components/TerminalPanel.js'
 import { StepTable } from '../components/StepTable.js'
-import { BridgeDropPanel } from '../components/BridgeDropPanel.js'
+import { DownstreamList } from '../components/DownstreamList.js'
+import { RecipientField } from '../components/DropPicker.js'
+import { ReceiverDropPanel } from '../components/ReceiverDropPanel.js'
 import { BridgeFields } from '../components/BridgeFields.js'
 import { ConvertPanel, convertStepOf } from '../components/ConvertPanel.js'
 import { PaymentPanel, paymentStepOf } from '../components/PaymentPanel.js'
@@ -86,7 +104,7 @@ import { Tooltip } from '../components/Tooltip.js'
  * there a template is a function that produces a recipe — a distinction worth keeping in code and
  * not worth making a user learn.
  */
-type RecipeKind = 'swap' | 'twap' | 'stoploss' | 'payment' | 'convert' | 'bridge'
+type RecipeKind = 'swap' | 'twap' | 'stoploss' | 'payment' | 'convert' | 'bridge' | 'relay'
 
 /**
  * Recipes that commit to no sell token: whoever activates names it.
@@ -109,7 +127,8 @@ const RECIPE_KINDS: (SelectOption<RecipeKind> & { detail: string })[] = [
     value: 'swap',
     label: 'Swap on arrival',
     description: 'Sells what lands here, once, at your price',
-    detail: 'You post the order to CoW after activating. No watch tower needed.',
+    detail:
+      'You post the order to CoW after activating. No watch tower needed. It can pay one of your other drops, which each order then activates.',
   },
   {
     value: 'payment',
@@ -123,14 +142,21 @@ const RECIPE_KINDS: (SelectOption<RecipeKind> & { detail: string })[] = [
     label: 'Convert on arrival',
     description: 'Sells whatever lands here into one token',
     detail:
-      'No price is committed: whoever activates names the order\u2019s minimum, which is why the recipe names a pricer. Reusable, so one address converts arrival after arrival.',
+      'No price is committed: whoever activates names the order\u2019s minimum, which is why the recipe names a pricer. Gasless, the pricer signs each order\u2019s minimum instead of sending a transaction. Reusable, so one address converts arrival after arrival.',
   },
   {
     value: 'bridge',
     label: 'Bridge on arrival',
     description: 'Sends what lands here to another chain',
     detail:
-      'Through Across or CCTP. Anything that is not the bridged token is swapped into it first, by a second drop whose orders send the proceeds on. Reusable, so every arrival is sent.',
+      'Through Across or CCTP. Each arrival is sent by an activation, from you or the keeper, or gaslessly by an “Activate a drop on arrival” in front. Reusable, so every arrival is sent. To bridge another token, swap it into this drop.',
+  },
+  {
+    value: 'relay',
+    label: 'Activate a drop on arrival',
+    description: 'Passes what lands here to another drop, which a solver runs',
+    detail:
+      'No transaction: each arrival is moved on by an order whose solver activates the other drop in the same settlement, and takes the gas out of the tokens. For any of your drops that runs on activation, your own steps included.',
   },
   {
     value: 'twap',
@@ -237,11 +263,14 @@ interface FormState {
    * is a decision, not an omission, and the form says so beside the field.
    */
   pricer: string
-  /**
-   * Where a bridge recipe sends what arrives. The token it bridges is `buyToken`, which a swap in
-   * front of the bridge buys: so the quote and the limit price work as they do for a swap.
-   */
+  /** Where a bridge recipe sends what arrives. The token it bridges is `buyToken`. */
   bridge: BridgeForm
+  /**
+   * Activating another drop: the most its order may pay the solver, in percent, and the gas the other
+   * drop's run is given. The drop is `receiver`, and the token passed on is `sellToken`.
+   */
+  solverFeePercent: string
+  hookGasLimit: string
 }
 
 const INITIAL: FormState = {
@@ -272,6 +301,8 @@ const INITIAL: FormState = {
   payAmount: '100',
   pricer: '',
   bridge: INITIAL_BRIDGE,
+  solverFeePercent: '1',
+  hookGasLimit: String(DEFAULT_POST_HOOK_GAS_LIMIT),
 }
 
 /** USDC on a chain: what both bridges carry best, so a bridge recipe starts out bridging it. */
@@ -284,14 +315,42 @@ function bridgedAddress(form: FormState): Address {
   return form.bridge.protocol === 'cctp' ? (CCTP_CHAINS[form.chainId]?.usdc ?? form.buyToken) : form.buyToken
 }
 
-/** A bridge recipe for a token other than the bridged one, which a second drop swaps first. */
-function swapsFirst(form: FormState): boolean {
-  return form.recipeKind === 'bridge' && form.sellToken.toLowerCase() !== bridgedAddress(form).toLowerCase()
+/** Whether the form asks for a floor in the sell token: a bridge recipe has its own. */
+function showsSellFloor(form: FormState): boolean {
+  return namesSellToken(form.recipeKind) && form.recipeKind !== 'bridge'
 }
 
-/** Whether the form asks for a floor in the sell token: a bridge that only bridges has its own. */
-function showsSellFloor(form: FormState): boolean {
-  return namesSellToken(form.recipeKind) && (form.recipeKind !== 'bridge' || swapsFirst(form))
+/** Whether the form asks for a limit price, which passing a token on has no use for. */
+function usesLimitPrice(form: FormState): boolean {
+  return showsSellFloor(form) && form.recipeKind !== 'relay'
+}
+
+/** The typed gas for a hook, or a message naming the field. */
+function hookGas(typed: string): bigint {
+  if (!/^[1-9][0-9]*$/.test(typed.trim())) throw new Error('The gas for the drop\u2019s run is a whole number.')
+  return BigInt(typed.trim())
+}
+
+/** Order steps, which a drop that only acts on activation has none of. */
+const ORDER_STEPS: ReadonlySet<string> = new Set([
+  'presignSellAll',
+  'presignSellAllAtOracle',
+  'sellBalanceViaHook',
+  'twapFromBalance',
+  'stopLossFromBalance',
+  'payment',
+  'paymentViaHook',
+  'convert',
+  'convertViaHook',
+])
+
+/** A drop that does its work on activation alone, which a swap or a gasless activation can feed. */
+function feedable(drop: KnownDrop | null): drop is KnownDrop {
+  return (
+    drop !== null &&
+    hookActivationBlocker(drop.recipe) === null &&
+    !drop.recipe.steps.some((step) => ORDER_STEPS.has(step.type))
+  )
 }
 
 /**
@@ -449,7 +508,21 @@ function formGuards(form: FormState, sellDecimals: number) {
 }
 
 function toRecipe(form: FormState, tokens: TokenInfo[]): DropRecipeJson {
-  if (form.recipeKind === 'bridge') return bridgePlan(form, tokens).recipe
+  return toPlan(form, tokens).recipe
+}
+
+/** The recipe to fund, and the drop its orders pay and activate, if any. */
+interface Plan {
+  recipe: DropRecipeJson
+  receiver: DropRecipeJson | null
+  /** The appData `recipe` commits to beyond the default, for the order book and the keeper. */
+  appDataDocuments: string[]
+}
+
+const alone = (recipe: DropRecipeJson): Plan => ({ recipe, receiver: null, appDataDocuments: [] })
+
+function toPlan(form: FormState, tokens: TokenInfo[]): Plan {
+  if (form.recipeKind === 'bridge') return bridgePlan(form, tokens)
 
   const owner = formOwner(form)
   const receiver = isAddress(form.receiver) ? (form.receiver as Address) : undefined
@@ -471,10 +544,27 @@ function toRecipe(form: FormState, tokens: TokenInfo[]): DropRecipeJson {
 
   const label = formLabel(form)
 
+  if (form.recipeKind === 'relay') {
+    const target = receiver ? findPayableDrop(form.chainId, receiver) : null
+    if (!target) throw new Error('Pick the drop to activate.')
+    const { recipe, appDataDocuments } = activateOnArrival({
+      chainId: form.chainId,
+      label,
+      owner,
+      receiver: target,
+      token: form.sellToken,
+      maxFeeBps: feeBps(form.solverFeePercent),
+      validitySeconds: Number(form.validityMinutes) * 60,
+      postHookGasLimit: hookGas(form.hookGasLimit),
+      ...guards,
+    })
+    return { recipe, receiver: target, appDataDocuments }
+  }
+
   if (form.recipeKind === 'payment') {
     // No sell token, no limit price, no balance guard: the payer picks the token, and the price — a
     // fixed amount of the buy token — is the only thing the address commits to.
-    return paymentRequest({
+    return alone(paymentRequest({
       chainId: form.chainId,
       label,
       owner,
@@ -485,26 +575,33 @@ function toRecipe(form: FormState, tokens: TokenInfo[]): DropRecipeJson {
       notBefore: guards.notBefore,
       notAfter: guards.notAfter,
       ...(form.hookActivated ? { activation: 'hook' as const } : {}),
-    })
+    }))
   }
 
   if (form.recipeKind === 'convert') {
     // No sell token and no price: the activator names both. Only the pricer is committed here.
-    return convertOnArrival({
+    const convert = {
       chainId: form.chainId,
       label,
       owner,
       buyToken: form.buyToken,
-      receiver,
       pricer: (isAddress(form.pricer) ? form.pricer : ZERO_ADDRESS) as Address,
       validitySeconds: Number(form.validityMinutes) * 60,
       notBefore: guards.notBefore,
       notAfter: guards.notAfter,
-    })
+      ...(form.hookActivated ? { activation: 'hook' as const } : {}),
+    }
+    // As for a swap: a receiver this page knows the recipe of is paid and activated by each order.
+    const paid = receiver ? findPayableDrop(form.chainId, receiver) : null
+    if (paid) {
+      const { recipe, appDataDocuments } = convertIntoDrop({ ...convert, receiver: paid })
+      return { recipe, receiver: paid, appDataDocuments }
+    }
+    return alone(convertOnArrival({ ...convert, receiver }))
   }
 
   if (form.recipeKind === 'stoploss') {
-    return stopLossOnArrival({
+    return alone(stopLossOnArrival({
       chainId: form.chainId,
       label,
       owner,
@@ -519,11 +616,11 @@ function toRecipe(form: FormState, tokens: TokenInfo[]): DropRecipeJson {
       maxTimeSinceLastOracleUpdate: Number(form.oracleMaxAgeMinutes) * 60,
       wrapNative,
       ...guards,
-    })
+    }))
   }
 
   if (form.recipeKind === 'twap') {
-    return twapOnArrival({
+    return alone(twapOnArrival({
       chainId: form.chainId,
       label,
       owner,
@@ -544,41 +641,33 @@ function toRecipe(form: FormState, tokens: TokenInfo[]): DropRecipeJson {
        * message. The form says what is missing; here we just build something that compiles.
        */
       ...(form.reusableTwap && guards.minAmount !== undefined ? { reusableAfter: true as const } : {}),
-    })
+    }))
   }
 
-  return swapOnArrival({
+  const swap = {
     chainId: form.chainId,
     label,
     owner,
     sellToken: form.sellToken,
     buyToken: form.buyToken,
-    receiver,
     validitySeconds: Number(form.validityMinutes) * 60,
     limitPrice,
     // The hook path checks the order when it settles: there is no activation to read a feed at, and
     // the order is sized before anything could be wrapped.
     ...(form.hookActivated ? { activation: 'hook' as const } : { wrapNative, oracle }),
     ...guards,
-  })
-}
-
-/** The recipe to fund, and the bridge drop it pays when it swaps first. */
-interface Plan {
-  recipe: DropRecipeJson
-  bridge: DropRecipeJson | null
-  /** The appData `recipe` commits to beyond the default, for the order book and the keeper. */
-  appDataDocuments: string[]
-}
-
-function toPlan(form: FormState, tokens: TokenInfo[]): Plan {
-  if (form.recipeKind === 'bridge') return bridgePlan(form, tokens)
-  return { recipe: toRecipe(form, tokens), bridge: null, appDataDocuments: [] }
+  }
+  // A receiver this page knows the recipe of is paid and activated by each order.
+  const paid = receiver ? findPayableDrop(form.chainId, receiver) : null
+  if (paid) {
+    const { recipe, appDataDocuments } = swapIntoDrop({ ...swap, receiver: paid })
+    return { recipe, receiver: paid, appDataDocuments }
+  }
+  return alone(swapOnArrival({ ...swap, receiver }))
 }
 
 /**
- * A bridge recipe through `swapThenBridge`: one drop when the arrivals are already the bridged token,
- * two when they need a swap first.
+ * A bridge recipe: one drop, activated by you or the keeper, or by a gasless activation in front.
  *
  * Throws, naming the field, for a choice the bridge refuses. Unlike the other recipes this cannot be
  * headed off field by field, so the caller shows the message where the address would be.
@@ -599,29 +688,15 @@ function bridgePlan(form: FormState, tokens: TokenInfo[]): Plan {
   }
 
   const owner = formOwner(form)
-  const sellDecimals = findToken(tokens, form.sellToken)?.decimals ?? 18
-  const guards = formGuards(form, sellDecimals)
   const bridged = bridgedAddress(form)
-  const bridgedDecimals = findToken(tokens, bridged)?.decimals ?? 18
+  const decimals = findToken(tokens, bridged)?.decimals ?? 18
+  const { notBefore, notAfter } = formGuards(form, decimals)
   const floor = optionalBigInt(form.bridge.minAmount)
-  const result = swapThenBridge({
-    chainId: form.chainId,
-    label: formLabel(form),
-    owner,
-    sellToken: form.sellToken,
-    route: toBridgeRoute(form.bridge, { owner, bridgedToken: bridged, bridgedDecimals }),
-    limitPrice: { price: form.limitPrice, sellDecimals, buyDecimals: bridgedDecimals },
-    validitySeconds: Number(form.validityMinutes) * 60,
-    ...(form.hookActivated ? { activation: 'hook' as const } : {}),
-    // The swap's floor is in what arrives. With nothing to swap there is only the bridge's own.
-    minAmount: swapsFirst(form) ? guards.minAmount : undefined,
-    notBefore: guards.notBefore,
-    notAfter: guards.notAfter,
-    bridgeMinAmount: floor === undefined ? undefined : floor * 10n ** BigInt(bridgedDecimals),
-  })
-  return result.swap
-    ? { recipe: result.swap, bridge: result.bridge, appDataDocuments: result.appDataDocuments }
-    : { recipe: result.bridge, bridge: null, appDataDocuments: [] }
+  const minAmount = floor === undefined ? undefined : floor * 10n ** BigInt(decimals)
+  const route = toBridgeRoute(form.bridge, { owner, bridgedToken: bridged, bridgedDecimals: decimals })
+  return alone(
+    bridgeOnArrival({ chainId: form.chainId, label: formLabel(form), owner, route, minAmount, notBefore, notAfter }),
+  )
 }
 
 /** Stands in for a bridge recipe the form cannot build yet. Never compiled, never shown. */
@@ -707,9 +782,10 @@ function toForm(recipe: DropRecipeJson, tokens: TokenInfo[]): FormState | null {
   if (rest.length !== 1) return null
   const trade = rest[0]!
 
-  if (trade.type === 'convert') {
+  if (trade.type === 'convert' || trade.type === 'convertViaHook') {
     if (base.wrapNative || balanceGuard) return null
     base.recipeKind = 'convert'
+    base.hookActivated = trade.type === 'convertViaHook'
     base.buyToken = trade.buyToken
     base.validityMinutes = String(Number(trade.validitySeconds) / 60)
     base.pricer = trade.pricer && trade.pricer !== ZERO_ADDRESS ? trade.pricer : ''
@@ -822,19 +898,18 @@ function toForm(recipe: DropRecipeJson, tokens: TokenInfo[]): FormState | null {
   base.receiver =
     trade.receiver && trade.receiver.toLowerCase() !== recipe.owner.toLowerCase() ? trade.receiver : ''
 
-  // A swap paying a bridge drop this page knows is the front half of a bridge recipe.
-  const bridgeDrop =
-    base.recipeKind === 'swap' && trade.receiver ? findBridgeDrop(recipe.chainId, trade.receiver) : null
-  if (bridgeDrop) {
-    const steps = [...bridgeDrop.steps]
-    const floor = steps[0]?.type === 'requireMinBalance' ? steps.shift() : undefined
-    const step = steps.length === 1 ? bridgeStepOf(bridgeDrop) : undefined
-    const bridge = step ? bridgeFormOf(step, recipe.owner, recipe.chainId) : null
-    const minAmount = wholeTokens(floor, tokens)
-    if (!bridge || minAmount === null) return null
-    base.recipeKind = 'bridge'
-    base.receiver = ''
-    base.bridge = { ...bridge, minAmount }
+  // A same-token hook order paying a drop this page knows activates that drop on arrival.
+  const target =
+    trade.type === 'sellBalanceViaHook' && trade.sellToken.toLowerCase() === trade.buyToken.toLowerCase()
+      ? findPayableDrop(recipe.chainId, trade.receiver ?? recipe.owner)
+      : null
+  if (target) {
+    const solverFee = feePercentOfPrice(base.limitPrice)
+    if (solverFee === null) return null
+    base.recipeKind = 'relay'
+    base.solverFeePercent = solverFee
+    base.limitPrice = ''
+    base.hookGasLimit = String(postHookGasOf(trade) ?? DEFAULT_POST_HOOK_GAS_LIMIT)
   }
 
   return base
@@ -876,11 +951,11 @@ function matchingForm(recipe: DropRecipeJson, tokens: TokenInfo[]): FormState | 
   }
 }
 
-/** The drop the builder resolves to, and the bridge drop it pays when it has one. */
+/** The drop the builder resolves to, and the known drops its proceeds pass through. */
 export interface OnBench {
   address: Address
   recipe: DropRecipeJson
-  bridge?: { address: Address; recipe: DropRecipeJson }
+  downstream?: KnownDrop[]
 }
 
 /**
@@ -914,7 +989,7 @@ export function RecipesTab({
    */
   imported: DropRecipeJson | null
   setImported: (recipe: DropRecipeJson | null) => void
-  /** The page-level banner, owned by the shell so no gate on any tab can hide it. */
+  /** The page-level error, shown by the shell as a toast so no gate on any tab can hide it. */
   setError: (message: string | null) => void
   /** Bumped whenever a drop is written — see the keeper effect below, and the Drops tab. */
   dropsRevision: number
@@ -969,8 +1044,8 @@ export function RecipesTab({
   /** The fourth discount button's amount, typed rather than preset. Kept as a string so it can be half-typed. */
   const [customDiscount, setCustomDiscount] = useState('')
   /**
-   * Beside the button rather than in the top banner. The banner is a screen away from the market-price
-   * box on a filled-in form, so a failed quote looked like a button that did nothing at all.
+   * Beside the button rather than as the page-level error: a failed quote belongs next to the price it
+   * failed to fill in.
    */
   const [quoteError, setQuoteError] = useState<string | null>(null)
   /** Loaded from CoW's token list; the built-in list is the offline fallback. */
@@ -1022,14 +1097,14 @@ export function RecipesTab({
   )
 
   /**
-   * The recipe to fund, and the bridge drop it pays when it swaps first. Only a bridge recipe can fail
-   * to build, and its message stands where the address would.
+   * The recipe to fund, and the drop its orders pay and activate. Only a bridge recipe can fail to
+   * build, and its message stands where the address would.
    */
   const plan = useMemo(() => {
     try {
       return {
         ok: true as const,
-        value: imported ? { recipe: imported, ...pairOf(imported) } : toPlan(form, tokens),
+        value: imported ? { recipe: imported, ...payeeOf(imported) } : toPlan(form, tokens),
       }
     } catch (cause) {
       return { ok: false as const, error: cause instanceof Error ? cause.message : String(cause) }
@@ -1047,19 +1122,36 @@ export function RecipesTab({
     }
   }, [plan, recipe])
 
-  const bridge = useMemo(() => {
-    const paid = plan.ok ? plan.value.bridge : null
-    if (!paid) return null
+  /** The known drops this one's proceeds pass through, on any chain. */
+  const hops = useMemo((): Hop[] => {
+    if (!plan.ok) return []
     try {
-      return { recipe: paid, compiled: compileRecipe(paid) }
+      return downstreamOf(recipe)
+    } catch {
+      return []
+    }
+    // `dropsRevision`: a drop saved since is known from then on.
+  }, [plan, recipe, dropsRevision])
+  /** Compiled once, since each panel re-reads its drop whenever this changes. */
+  const hopsCompiled = useMemo(() => hops.map((hop) => compileRecipe(hop.recipe)), [hops])
+  /** The first of them when it is on this chain, which the checks and shortcuts below are about. */
+  const receiver = useMemo(() => {
+    const next = hops[0]
+    if (!next || next.recipe.chainId !== recipe.chainId) return null
+    try {
+      return { recipe: next.recipe, compiled: compileRecipe(next.recipe), hooked: next.hooked }
     } catch {
       return null
     }
-  }, [plan])
+  }, [hops, recipe.chainId])
   /** The bridge step of the drop on screen, when it is a bridge drop itself. */
   const ownBridgeStep = bridgeStepOf(recipe)
+  /** The drop on screen, or the one it pays, when it does its work on activation alone. */
+  const feedTarget = [
+    compiled.ok ? { address: compiled.value.address, recipe } : null,
+    receiver ? { address: receiver.compiled.address, recipe: receiver.recipe } : null,
+  ].find(feedable)
 
-  useEffect(() => noteBridgeDrop(bridge?.recipe), [bridge])
 
   /**
    * The chain the drop actually resolves on.
@@ -1085,6 +1177,8 @@ export function RecipesTab({
    */
   const feedsMissing =
     form.recipeKind === 'stoploss' && !(isAddress(form.sellOracle) && isAddress(form.buyOracle))
+  /** An order with no limit price yet, which the SDK refuses with a parse error rather than a reason. */
+  const priceMissing = !imported && usesLimitPrice(form) && form.limitPrice.trim() === ''
 
   /** Counted for the collapsed summary, so a set guard is never silently folded away. */
   const guardsSet = [
@@ -1166,11 +1260,11 @@ export function RecipesTab({
           : (paymentStepOf(recipe) ?? convertStepOf(recipe))?.buyToken
     if (!sellToken) return
     try {
-      setStatus(await readDropStatus(compiled.value, sellToken, bridge?.compiled))
+      setStatus(await readDropStatus(compiled.value, sellToken, receiver?.compiled))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [compiled, recipe, bridge])
+  }, [compiled, recipe, receiver])
 
   useEffect(() => {
     void refresh()
@@ -1198,7 +1292,7 @@ export function RecipesTab({
   }
 
   // Keyed on the chain alone, so typing in the form does not re-read it.
-  const bridgeChainId = bridge ? bridge.compiled.deployment.chainId : ownBridgeStep ? dropChainId : null
+  const bridgeChainId = ownBridgeStep || (receiver && bridgeStepOf(receiver.recipe)) ? dropChainId : null
   useEffect(() => {
     if (bridgeChainId === null) {
       setBridgeMissing([])
@@ -1280,8 +1374,8 @@ export function RecipesTab({
    */
   useEffect(() => {
     if (!active || !plan.ok) return
-    writeHash(routeHash({ tab: 'recipes', recipe, companion: plan.value.bridge }), 'replace')
-  }, [recipe, plan, active])
+    writeHash(routeHash({ tab: 'recipes', recipe, companions: hops.map((hop) => hop.recipe) }), 'replace')
+  }, [recipe, plan, active, hops])
 
   useEffect(() => {
     if (compiled.ok) setSaved(isSaved(compiled.value.address, form.chainId))
@@ -1454,11 +1548,11 @@ export function RecipesTab({
           ? {
               address: compiled.value.address,
               recipe,
-              ...(bridge ? { bridge: { address: bridge.compiled.address, recipe: bridge.recipe } } : {}),
+              downstream: hops.map(({ address, recipe }) => ({ address, recipe })),
             }
           : null,
       ),
-    [addressIsShown, compiled, recipe, bridge, onAddressChanged],
+    [addressIsShown, compiled, recipe, hops, onAddressChanged],
   )
 
   /**
@@ -1470,9 +1564,11 @@ export function RecipesTab({
    */
   const remember = () => {
     if (!compiled.ok) return
-    saveDrop({ address: compiled.value.address, recipe })
-    // Its proceeds land in the bridge drop, which is no use to anyone without its recipe either.
-    if (bridge) saveDrop({ address: bridge.compiled.address, recipe: bridge.recipe })
+    saveDrop({ address: compiled.value.address, recipe, appDataDocuments })
+    // Its proceeds land in these, which are no use to anyone without their recipes either.
+    for (const hop of hops) {
+      saveDrop({ address: hop.address, recipe: hop.recipe, appDataDocuments: hop.appDataDocuments })
+    }
     setSaved(true)
     onDropsChanged()
   }
@@ -1503,16 +1599,18 @@ export function RecipesTab({
     setError(null)
     setMessage(null)
     try {
-      saveDrop({ address: compiled.value.address, recipe })
-      // The bridge drop first, so it is watched before anything can pay it.
-      if (bridge) {
-        saveDrop({ address: bridge.compiled.address, recipe: bridge.recipe })
-        await registerWithKeeper({ recipe: bridge.recipe, address: bridge.compiled.address })
-        markSentToKeeper({
-          address: bridge.compiled.address,
-          chainId: bridge.compiled.deployment.chainId,
-          url: keeperUrl(bridge.compiled.deployment.chainId) ?? '',
-        })
+      saveDrop({ address: compiled.value.address, recipe, appDataDocuments })
+      // The drops its proceeds reach first, farthest first, so each is watched before anything
+      // arrives: the keeper activates one that nothing else does, or whose post-hook a solver skipped.
+      for (const hop of [...hops].reverse()) {
+        saveDrop({ address: hop.address, recipe: hop.recipe, appDataDocuments: hop.appDataDocuments })
+        try {
+          await registerWithKeeper({ recipe: hop.recipe, address: hop.address, appDataDocuments: hop.appDataDocuments })
+        } catch (cause) {
+          // Named, since a refusal here stops the chain before the drop on screen is sent.
+          throw new Error(`${hop.recipe.label}: ${cause instanceof Error ? cause.message : String(cause)}`)
+        }
+        markSentToKeeper({ address: hop.address, chainId: hop.recipe.chainId, url: keeperUrl(hop.recipe.chainId) ?? '' })
       }
       const drop = await registerWithKeeper({ recipe, address: compiled.value.address, appDataDocuments })
       markSentToKeeper({
@@ -1566,10 +1664,7 @@ export function RecipesTab({
     try {
       await unregisterFromKeeper(recipe)
       clearSentToKeeper(compiled.value.address, compiled.value.deployment.chainId)
-      if (bridge) {
-        await unregisterFromKeeper(bridge.recipe)
-        clearSentToKeeper(bridge.compiled.address, bridge.compiled.deployment.chainId)
-      }
+      // Not the drop it pays, which may have other payers and keeps its own watch.
       setKeeperWatching(false)
       onDropsChanged()
       setMessage(
@@ -1627,6 +1722,59 @@ export function RecipesTab({
       setBusy(false)
     }
   }
+
+  /** Build a swap that pays `target` and activates it, keeping `target` where the picker finds it. */
+  const swapInto = (target: KnownDrop) => {
+    remember()
+    noteDrop(target.recipe)
+    const token = consumedToken(target.recipe) ?? form.buyToken
+    const other =
+      form.sellToken.toLowerCase() !== token.toLowerCase()
+        ? form.sellToken
+        : (findToken(tokens, wrappedNative(form.chainId))?.address ??
+          tokens.find((candidate) => candidate.address.toLowerCase() !== token.toLowerCase())?.address ??
+          form.sellToken)
+    setImported(null)
+    setForm((previous) => ({
+      ...previous,
+      recipeKind: 'swap',
+      label: '',
+      sellToken: other,
+      buyToken: token,
+      // A price for other tokens is never the one on screen: blank withholds the address until quoted.
+      limitPrice: '',
+      receiver: target.address,
+      minAmount: '',
+    }))
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  /** Build a gasless activation of `target`, keeping `target` where the picker finds it. */
+  const activateGaslessly = (target: KnownDrop) => {
+    remember()
+    noteDrop(target.recipe)
+    setImported(null)
+    setForm((previous) => ({
+      ...previous,
+      recipeKind: 'relay',
+      label: '',
+      sellToken: consumedToken(target.recipe) ?? previous.sellToken,
+      receiver: target.address,
+      minAmount: '',
+    }))
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  /** The drop a swap or a gasless activation pays and activates. */
+  const paying =
+    (form.recipeKind === 'swap' || form.recipeKind === 'relay' || form.recipeKind === 'convert') && receiver?.hooked
+      ? receiver
+      : null
+  /** The token it is paid in: passed on as it is, or bought. */
+  const paidIn = form.recipeKind === 'relay' ? form.sellToken : form.buyToken
+  /** What that drop acts on, when it is paid in something else and would leave it waiting there. */
+  const receiverWants = paying ? consumedToken(paying.recipe) : undefined
+  const wrongPayment = receiverWants !== undefined && receiverWants.toLowerCase() !== paidIn.toLowerCase()
 
   const sellToken = findToken(tokens, form.sellToken)
   const buyToken = findToken(tokens, form.buyToken)
@@ -1792,16 +1940,16 @@ export function RecipesTab({
               </span>
             )}
           </label>
-          {namesSellToken(form.recipeKind) && (
+          {namesSellToken(form.recipeKind) && form.recipeKind !== 'bridge' && (
             <TokenPicker
-              label={form.recipeKind === 'bridge' ? 'Arriving token' : 'Sell token'}
+              label={form.recipeKind === 'relay' ? 'Token' : 'Sell token'}
               tokens={tokens}
               value={form.sellToken}
               chainId={form.chainId}
               onChange={(address) => set('sellToken', address)}
             />
           )}
-          {!(form.recipeKind === 'bridge' && form.bridge.protocol === 'cctp') && (
+          {!(form.recipeKind === 'bridge' && form.bridge.protocol === 'cctp') && form.recipeKind !== 'relay' && (
             <TokenPicker
               label={
                 form.recipeKind === 'payment'
@@ -1818,7 +1966,7 @@ export function RecipesTab({
               onChange={(address) => set('buyToken', address)}
             />
           )}
-          {form.recipeKind === 'bridge' && !swapsFirst(form) ? null : form.recipeKind === 'payment' ? (
+          {form.recipeKind === 'bridge' || form.recipeKind === 'relay' ? null : form.recipeKind === 'payment' ? (
             <label>
               <span className="label-text">
                 Price per payment
@@ -1862,23 +2010,69 @@ export function RecipesTab({
               <input value={form.limitPrice} onChange={(event) => set('limitPrice', event.target.value)} />
             </label>
           )}
-          {form.recipeKind !== 'bridge' && (
-            <label>
-              <span className="label-text">
-                Receiver
-                <Tooltip title="Receiver">Blank means the owner.</Tooltip>
-              </span>
-              <input
-                placeholder="0x…"
-                value={form.receiver}
-                onChange={(event) => set('receiver', event.target.value)}
-              />
-            </label>
+          {form.recipeKind !== 'bridge' && form.recipeKind !== 'relay' && (
+            <RecipientField
+              label={
+                <>
+                  Receiver
+                  <Tooltip title="Receiver">
+                    <span>Blank means the owner.</span>
+                    <span>
+                      {form.recipeKind === 'swap'
+                        ? 'One of your drops is paid and activated by each order, from its post-hook.'
+                        : 'One of your drops gets the tokens, and the keeper or you activates it.'}
+                    </span>
+                  </Tooltip>
+                </>
+              }
+              value={form.receiver}
+              onChange={(value) => set('receiver', value)}
+              placeholder="0x…, or one of your drops"
+              constraints={{ chainId: form.chainId, activation: form.recipeKind === 'swap' ? 'hook' : 'keeper' }}
+              pickerTitle={form.recipeKind === 'swap' ? 'Pay one of your drops' : 'Send to one of your drops'}
+              owner={form.owner}
+              onPick={(drop) => {
+                setImported(null)
+                // What it acts on is what this drop should deliver.
+                setForm((previous) => ({
+                  ...previous,
+                  receiver: drop.address,
+                  buyToken: consumedToken(drop.recipe) ?? previous.buyToken,
+                }))
+              }}
+            />
+          )}
+          {form.recipeKind === 'relay' && (
+            <RecipientField
+              label={
+                <>
+                  Drop to activate
+                  <Tooltip title="Drop to activate">
+                    One of your drops on this chain that can run again on every arrival. Your own steps count:
+                    save a recipe you built, and it is listed.
+                  </Tooltip>
+                </>
+              }
+              value={form.receiver}
+              onChange={(value) => set('receiver', value)}
+              placeholder="Pick one of your drops"
+              constraints={{ chainId: form.chainId, activation: 'hook' }}
+              pickerTitle="Activate one of your drops"
+              owner={form.owner}
+              onPick={(drop) => {
+                setImported(null)
+                setForm((previous) => ({
+                  ...previous,
+                  receiver: drop.address,
+                  sellToken: consumedToken(drop.recipe) ?? previous.sellToken,
+                }))
+              }}
+            />
           )}
           {(form.recipeKind === 'swap' ||
             form.recipeKind === 'payment' ||
             form.recipeKind === 'convert' ||
-            swapsFirst(form)) && (
+            form.recipeKind === 'relay') && (
             <label>
               Order validity (minutes)
               <input value={form.validityMinutes} onChange={(event) => set('validityMinutes', event.target.value)} />
@@ -1920,7 +2114,46 @@ export function RecipesTab({
               Wrap the native token first
             </label>
           )}
-          {(form.recipeKind === 'swap' || form.recipeKind === 'payment' || swapsFirst(form)) && (
+          {form.recipeKind === 'relay' && (
+            <>
+              <label>
+                <span className="label-text">
+                  Solver fee, at most (%)
+                  <Tooltip title="Solver fee">
+                    <span>
+                      The order passes on at least the rest, and the solver&rsquo;s gas comes out of the
+                      difference. Solvers compete, so you pay about the real cost; this only bounds it.
+                    </span>
+                    <span>
+                      The gas is the same whatever the amount, so set this for the smallest arrival you
+                      expect. On an L2 it is cents; on Ethereum it can be tens of dollars.
+                    </span>
+                  </Tooltip>
+                </span>
+                <input
+                  inputMode="decimal"
+                  value={form.solverFeePercent}
+                  onChange={(event) => set('solverFeePercent', event.target.value)}
+                />
+              </label>
+              <label>
+                <span className="label-text">
+                  Gas for its run
+                  <Tooltip title="Gas for its run">
+                    What the solver gives the other drop&rsquo;s activation. Enough for its steps, and for
+                    deploying it the first time; too little and it reverts, leaving the tokens there for the
+                    keeper or you. More gas costs a higher fee.
+                  </Tooltip>
+                </span>
+                <input
+                  inputMode="numeric"
+                  value={form.hookGasLimit}
+                  onChange={(event) => set('hookGasLimit', event.target.value)}
+                />
+              </label>
+            </>
+          )}
+          {(form.recipeKind === 'swap' || form.recipeKind === 'payment' || form.recipeKind === 'convert') && (
             <label className="checkbox">
               <input
                 type="checkbox"
@@ -1937,6 +2170,12 @@ export function RecipesTab({
                   It changes the address. With no guard below, the hook is only needed for the first
                   order; with one, every order carries it, so the guard holds each time.
                 </span>
+                {form.recipeKind === 'convert' && (
+                  <span>
+                    For a convert, the pricer signs each order&rsquo;s minimum, so the keeper has to be
+                    the pricer. Tokens convert; the chain&rsquo;s own currency does not.
+                  </span>
+                )}
               </Tooltip>
             </label>
           )}
@@ -1959,6 +2198,7 @@ export function RecipesTab({
             onChange={(next) => set('bridge', next)}
             onSuggest={suggestBridge}
             bridgedSymbol={findToken(tokens, bridgedAddress(form))?.symbol ?? 'tokens'}
+            owner={form.owner}
           />
         )}
 
@@ -2022,7 +2262,7 @@ export function RecipesTab({
           * Its own box, above the guards: this is a tool for filling in the limit price, so it belongs
           * next to the parameters that set the price rather than after the optional panels.
           */}
-        {showsSellFloor(form) && (
+        {usesLimitPrice(form) && (
           <fieldset className="subsection quote">
             <legend>Market price</legend>
             <label>
@@ -2153,23 +2393,39 @@ export function RecipesTab({
             for amounts solvers compete over and thin cover for a large one.
           </p>
         )}
-        {form.recipeKind !== 'bridge' ? (
+        {paying ? (
+          <>
+            <p className="hint">
+              {form.recipeKind === 'relay' ? 'Arrivals are passed on to' : 'Bought tokens pay'} {paying.recipe.label},
+              which {describeDrop(paying.recipe, tokens)}.
+              <Tooltip title="Paying a drop">
+                Every order carries that drop&rsquo;s activation as a post-hook, so the solver that fills
+                it runs that drop too. If a solver skips the hook, the keeper or you can activate it
+                instead.
+              </Tooltip>
+            </p>
+            {wrongPayment && (
+              <p className="hint warn-note">
+                That drop acts on {findToken(tokens, receiverWants!)?.symbol ?? receiverWants}, so{' '}
+                {findToken(tokens, paidIn)?.symbol ?? 'another token'} paid to it would wait there until its
+                owner rescues it.
+              </p>
+            )}
+          </>
+        ) : hops[0] && !hops[0].hooked ? (
           <p className="hint">
-            Bought tokens go to the receiver, which defaults to the owner.
-            <Tooltip title="Receiver">
-              The zero address leaves them in the drop. It cannot default to the drop itself, because that
-              address is derived from these fields.
-            </Tooltip>
+            {form.recipeKind === 'bridge' ? 'The bridge delivers to' : 'Bought tokens go to'} {hops[0].recipe.label}
+            {hops[0].recipe.chainId !== form.chainId && ` on ${getDropChain(hops[0].recipe.chainId)?.name ?? 'another chain'}`}.
+            Nothing activates it on arrival: hand this drop to the keeper, and it watches that one too.
           </p>
         ) : (
-          swapsFirst(form) && (
+          form.recipeKind !== 'bridge' &&
+          form.recipeKind !== 'relay' && (
             <p className="hint">
-              Two drops: this one swaps into {findToken(tokens, bridgedAddress(form))?.symbol ?? 'the bridged token'}{' '}
-              and pays a second, which bridges it.
-              <Tooltip title="Two drops">
-                Every order carries the second drop&rsquo;s activation as a post-hook, so the solver that
-                fills it sends the proceeds on and takes that gas out of the trade. If a solver skips the
-                hook, the keeper or you can activate the second drop instead.
+              Bought tokens go to the receiver, which defaults to the owner.
+              <Tooltip title="Receiver">
+                The zero address leaves them in the drop. It cannot default to the drop itself, because
+                that address is derived from these fields.
               </Tooltip>
             </p>
           )
@@ -2182,6 +2438,22 @@ export function RecipesTab({
           <p className="hint">
             Fill in the two aggregators above, quoting the same currency, and the address appears. The
             strike compares one against the other, so neither has a default.
+          </p>
+        </Section>
+      ) : form.recipeKind === 'relay' && !imported && !paying ? (
+        <Section title={<>3 &middot; Pick the drop to activate</>}>
+          <p className="warn">The address is withheld until there is a drop to pass arrivals on to.</p>
+          <p className="hint">
+            Use <strong>My drops</strong> beside the field. Build the drop first, with any recipe or with your own
+            steps under 5 &middot; Add a custom step, and save it. It is part of the address, so it cannot be
+            named later.
+          </p>
+        </Section>
+      ) : priceMissing ? (
+        <Section title={<>3 &middot; Set a limit price</>}>
+          <p className="warn">The order has no limit price yet, so the address is withheld until it has one.</p>
+          <p className="hint">
+            Get the market price above and pick a discount, or type one. The price is part of the address.
           </p>
         </Section>
       ) : compiled.ok ? (
@@ -2289,14 +2561,28 @@ export function RecipesTab({
                   * exactly when to read what you are funding, and the panel is several headings
                   * down — so the moment says where it is rather than relying on the number.
                   */}
-                {bridge ? (
+                {ownBridgeStep && <p className="hint">Each arrival is sent {describeBridge(ownBridgeStep)}.</p>}
+                <DownstreamList hops={hops} />
+                {feedTarget && (
                   <p className="hint">
-                    Swapped, then paid to a second drop, <code>{bridge.compiled.address}</code>, which
-                    sends it {describeBridge(bridgeStepOf(bridge.recipe)!)}. Saving or handing over this
-                    drop does the same for that one.
+                    {feedTarget.address === compiled.value.address ? 'This drop: ' : 'The drop it pays: '}
+                    {form.recipeKind !== 'relay' && (
+                      <>
+                        <button type="button" className="link" onClick={() => activateGaslessly(feedTarget)}>
+                          activate it gaslessly
+                        </button>
+                        {' or '}
+                      </>
+                    )}
+                    <button type="button" className="link" onClick={() => swapInto(feedTarget)}>
+                      swap other tokens into it
+                    </button>
+                    <Tooltip title="Feeding this drop">
+                      Each builds a drop in front of this one whose orders pass arrivals on to it and
+                      activate it, so a solver runs it with no transaction: as they arrive, or after a
+                      swap. This drop is saved, so the other can name it.
+                    </Tooltip>
                   </p>
-                ) : (
-                  ownBridgeStep && <p className="hint">Each arrival is sent {describeBridge(ownBridgeStep)}.</p>
                 )}
                 <p className="hint">
                   Before you send anything, step 7 shows what this address commits to.
@@ -2411,7 +2697,7 @@ export function RecipesTab({
                     * A payment drop activates *with a token* and a convert drop *with a price*, both
                     * from the panel above. Plain activate reverts for either.
                     */}
-                  {reusable === null && hookActivated && (
+                  {reusable === null && hookActivated && !isHookConvert(recipe) && (
                     <Tooltip
                       title="Post order"
                       trigger={
@@ -2431,6 +2717,10 @@ export function RecipesTab({
                         <span>Or hand it to the keeper, and it posts the order once the money arrives.</span>
                       )}
                     </Tooltip>
+                  )}
+                  {/* No button: only the pricer can price its orders, and that is the keeper. */}
+                  {isHookConvert(recipe) && (
+                    <span className="hint">The keeper prices and posts an order for each arrival.</span>
                   )}
 
                   {reusable === null && !hookActivated && (
@@ -2562,15 +2852,25 @@ export function RecipesTab({
                   </p>
                 )}
 
-                {bridge && (
-                  <BridgeDropPanel
-                    recipe={bridge.recipe}
-                    compiled={bridge.compiled}
-                    tokens={tokens}
-                    account={account}
-                    onMessage={setMessage}
-                    onError={setError}
-                  />
+                {hops.length > 0 && (
+                  <div className="downstream">
+                    <p className="hint">The drops it pays, in case one is left holding something:</p>
+                    <ol className="drop-card-list">
+                      {hops.map((hop, index) => (
+                        <li key={`${hop.recipe.chainId}:${hop.address}`}>
+                          <ReceiverDropPanel
+                            recipe={hop.recipe}
+                            compiled={hopsCompiled[index]!}
+                            paidIn={hop.arrives ?? paidIn}
+                            hooked={hop.hooked}
+                            account={account}
+                            onMessage={setMessage}
+                            onError={setError}
+                          />
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
                 )}
 
                 {message && <p className="ok">{message}</p>}

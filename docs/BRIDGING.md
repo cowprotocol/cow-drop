@@ -153,7 +153,8 @@ should come from watching a real fill.
 
 `BridgeSteps` sends a drop's whole balance to another chain: `bridgeAcross` deposits into Across for
 a committed share of it on the other side, `bridgeCctp` burns USDC through CCTP v2. A recipe that
-bridges is a **bridge drop**, and `swapThenBridge` in the SDK puts a swap in front of one:
+bridges is a **bridge drop**, and `swapIntoDrop` in the SDK puts a swap in front of one (`swapThenBridge`
+does it for you):
 
 ```mermaid
 flowchart LR
@@ -164,7 +165,12 @@ flowchart LR
 ```
 
 - **Only bridging.** When funds already arrive in the bridged token there is no swap drop, and the
-  bridge drop is the address to fund.
+  bridge drop is the address to fund. Each arrival then needs an `activate` transaction, from the
+  keeper or anyone.
+- **Gasless bridging.** Or `activateOnArrival` puts a drop in front that takes the arrivals and places
+  a same-token order (USDC for USDC) paying the bridge drop. The order only moves the tokens; the
+  solver runs the post-hook and takes its gas out of them, bounded by the limit price. It works for
+  any drop that runs on activation, not only a bridge drop.
 - **The solver bridges.** The swap's orders carry `activate(owner, bridgeRecipe)` as a post-hook. It
   is a fixed call, so it sits in the appData the swap recipe commits to, with no handler change.
 - **The keeper is the fallback.** A solver may skip a post-hook, leaving the tokens in the bridge drop.

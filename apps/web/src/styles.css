@@ -56,118 +56,15 @@ h2 {
 }
 
 /*
- * The loaded drop, in the header.
- *
- * A strip rather than a card: it sits under the name and above the tabs, so it has to read as part
- * of the chrome. The QR is the only thing in it with any weight, because it is the only thing
- * somebody across a desk can use.
+ * The loaded drop, in the header: a strip under the name, so it reads as part of the chrome. The QR is
+ * the only thing in it with weight, because it is the only thing someone across a desk can use.
  */
 .drop-badge {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  flex-wrap: wrap;
   margin-top: 1.2rem;
   padding: 0.7rem 0.9rem;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-}
-
-.drop-badge-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  min-width: 0;
-  flex: 1 1 12rem;
-}
-
-/*
- * Switching drops: a button beside Copy and Share, shaped like them.
- *
- * It was the drop's own name for a while — you clicked the title to change which title it was —
- * which read as a label that happened to move rather than as something you could press.
- */
-.drop-switcher {
-  gap: 0;
-  flex: 0 0 auto;
-}
-
-.drop-switcher .select-trigger {
-  width: auto;
-  gap: 0.35rem;
-  background: var(--panel-2);
-  padding: 0.5rem 0.85rem;
-  border-radius: 8px;
-}
-
-.drop-switcher .select-caret {
-  margin-left: 0;
-  font-size: 0.65rem;
-}
-
-/* Hangs off a button near the right edge, so it opens leftwards rather than off the page. */
-.drop-switcher .select-popover {
-  left: auto;
-  right: 0;
-  min-width: min(22rem, calc(100vw - 2.5rem));
-}
-
-/*
- * "View all drops" is a departure, not a choice, so it is set apart from the rows above it — a rule
- * above, and the muted weight of a link rather than the bold of a name.
- */
-.drop-switcher .select-option:last-child {
-  margin-top: 0.3rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-}
-
-.drop-switcher .select-option:last-child .select-option-label {
-  font-weight: 600;
-  color: var(--accent);
-}
-
-/*
- * The address line: the chain's mark, then the address in full.
- *
- * Never truncated. This is what somebody checks against their wallet before sending, and that check
- * cannot be made against an ellipsis. It wraps instead — `anywhere`, because a hex string has no
- * word boundaries to break on and the alternative is a line that pushes the page sideways.
- */
-.drop-badge-address {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-width: 0;
-}
-
-.drop-badge-address code {
-  font-size: 0.82rem;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
-.drop-badge-address a {
-  min-width: 0;
-  color: var(--muted);
-  text-decoration: none;
-  border-bottom: 1px dotted var(--border);
-}
-
-.drop-badge-address a:hover {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-}
-
-/* Copy and Share, kept together at the end of the strip. */
-.drop-badge-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 /* The small QR. A white plate even at this size: a dark QR is not a QR. */
@@ -645,13 +542,6 @@ input[aria-invalid='true'] {
   margin-top: 0.5rem;
 }
 
-.error.banner {
-  border: 1px solid var(--error);
-  border-radius: 8px;
-  padding: 0.6rem 0.8rem;
-  margin: 0 0 1rem;
-}
-
 /*
  * The standing beta notice: a full-bleed bar across the top of the window, above `main` and so above
  * everything the page column contains.
@@ -661,8 +551,8 @@ input[aria-invalid='true'] {
  * closing it sticks, the first read is the only one that has to land, and the bar can take the width
  * and the top of the page to do it.
  *
- * Still not louder than `.error.banner`, which sits below it in the column: warn-toned rather than
- * error-toned, no icon. A standing caveat should never outshout something that just went wrong.
+ * Still not louder than an error toast: warn-toned rather than error-toned, no icon. A standing caveat
+ * should never outshout something that just went wrong.
  */
 .beta-notice {
   display: block;
@@ -1453,6 +1343,11 @@ button.danger:hover:not(:disabled) {
   word-break: break-all;
 }
 
+.hook-steps {
+  margin: 0.2rem 0 0;
+  padding-left: 1.2rem;
+}
+
 /*
  * A step row opens to show the call it makes. The arrow sits in the row, before the number, so the
  * row itself reads as the control rather than a link buried under the arguments.
@@ -1687,9 +1582,8 @@ details.subsection > summary .guard-count {
 }
 
 /*
- * Whether a saved drop was handed to a keeper. Deliberately a plain tag rather than a colour-coded
- * badge: the only state that warrants alarm is "we sent it and the keeper has no record", because that
- * is the one where nobody is watching a drop the user believes is handled.
+ * Whether a saved drop was handed to a keeper, coloured so a list can be read at a glance: which drops
+ * are watched, which still need sending, and the one alarm, sent and then lost by the keeper.
  */
 .keeper-tag {
   /* Every tag carries a `title`, so say so — otherwise the sentence behind it is only found by accident. */
@@ -1704,9 +1598,26 @@ details.subsection > summary .guard-count {
   width: fit-content;
 }
 
+.keeper-tag.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+  background: rgb(125 220 154 / 0.1);
+}
+
 .keeper-tag.warn {
   color: var(--warn);
   border-color: var(--warn);
+  background: rgb(232 196 104 / 0.1);
+}
+
+.keeper-tag.error {
+  color: var(--error);
+  border-color: var(--error);
+  background: rgb(239 123 123 / 0.12);
+}
+
+.keeper-tag.unknown {
+  border-style: dashed;
 }
 
 .keeper-tag.muted {
@@ -2298,37 +2209,25 @@ a.chain-tag:hover {
     flex-wrap: wrap;
   }
 
-  /*
-   * The full address is the widest thing on the page; it takes the row and the buttons follow it.
-   * The QR stays beside the name rather than stacking, so the strip keeps its shape.
-   */
-  .drop-badge {
-    gap: 0.6rem;
-  }
-
-  .drop-badge-text {
+  /* The full address is the widest thing on the page: it takes the row and the buttons follow it. */
+  .drop-card-bench .drop-card-main {
     flex: 1 1 100%;
     order: 2;
   }
 
-  .drop-badge-actions {
-    flex: 1 1 100%;
+  .drop-card-bench .drop-card-meta {
     order: 3;
+  }
+
+  .drop-card-bench .drop-card-actions {
+    flex: 1 1 100%;
+    order: 4;
     margin-left: 0;
   }
 
-  .drop-badge-actions > * {
+  .drop-card-bench .drop-card-actions > * {
     flex: 1 1 0;
     text-align: center;
-  }
-
-  /*
-   * The switcher is the leftmost of three buttons here, not the rightmost of a strip, so the
-   * popover has to open rightwards — anchored to its right edge it ran off the left of the screen.
-   */
-  .drop-switcher .select-popover {
-    left: 0;
-    right: auto;
   }
 
   /* Full width, pinned to the bottom: a 380px card does not fit beside a phone's edge padding. */
@@ -2351,4 +2250,356 @@ a.chain-tag:hover {
 .build-info a {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* An address field with a "My drops" button beside it, and the drop it names below. */
+.recipient-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.recipient-input {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.recipient-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.recipient-pick {
+  flex: none;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.recipient-card {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.recipient-card > .drop-card-head {
+  padding: 0.4rem 0.55rem;
+}
+
+/* A drop's details need the width: while they are open, the field takes the whole row of the form. */
+.grid > .recipient-field:has(.recipient-card.is-open) {
+  grid-column: 1 / -1;
+}
+
+/* The drop picker dialog. */
+.picker-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 5vh 1.25rem 1.25rem;
+  background: rgb(0 0 0 / 0.6);
+}
+
+.picker-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(62rem, 100%);
+  max-height: 90vh;
+  padding: 1.1rem 1.25rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px -24px #000;
+}
+
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.picker-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.picker-close {
+  border: none;
+  background: none;
+  padding: 0 0.3rem;
+  font-size: 1.3rem;
+  line-height: 1;
+  color: var(--muted);
+}
+
+.picker-terms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.picker-term {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.picker-search {
+  width: 100%;
+}
+
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+}
+
+/* A chain filter in the picker: the same pills as its terms, pressed or not. */
+button.picker-term {
+  cursor: pointer;
+}
+
+button.picker-term[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/*
+ * One drop, the same everywhere: a summary, its actions, and the details behind one toggle.
+ */
+.drop-card {
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.drop-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.drop-card-list > li > .drop-card,
+.picker-list .drop-card.is-open {
+  border: 1px solid var(--border);
+}
+
+.picker-list .drop-card.is-open {
+  margin: 0.35rem 0;
+}
+
+.drop-card-head {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: 8px;
+}
+
+.drop-card-bench > .drop-card-head {
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0;
+}
+
+.drop-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+/* A summary you pick from: a bare button, so the row reads as one line, not a control. */
+.drop-card-select {
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: inherit;
+  text-align: left;
+}
+
+.drop-card-select:hover:not(:disabled) {
+  border: none;
+}
+
+.drop-card-select:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.drop-card-select:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.drop-card.is-active > .drop-card-head {
+  background: var(--panel-2);
+}
+
+.drop-card.is-disabled .drop-card-select {
+  opacity: 0.55;
+}
+
+.drop-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+}
+
+.drop-kind {
+  flex: none;
+  padding: 0.05rem 0.4rem;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 0.7rem;
+  font-weight: 400;
+}
+
+.drop-card-tick {
+  color: var(--accent);
+}
+
+/*
+ * The address line: the chain's mark, then the address. In full on the bench, never truncated: it is
+ * what somebody checks against their wallet, and that check cannot be made against an ellipsis.
+ */
+.drop-card-address {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.drop-card-address code {
+  font-size: 0.78rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.drop-card-bench .drop-card-address code {
+  font-size: 0.82rem;
+}
+
+.drop-card-address a {
+  min-width: 0;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--border);
+}
+
+.drop-card-address a:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.drop-card-chain {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.drop-card-does {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.drop-card-row .drop-card-does {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drop-card-note {
+  color: var(--warn);
+  font-size: 0.75rem;
+}
+
+.drop-card-meta {
+  flex: none;
+  align-self: center;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.drop-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  margin-left: auto;
+}
+
+.drop-card-row .drop-card-actions button,
+.drop-card-row .drop-card-actions .button {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.drop-card-toggle {
+  color: var(--muted);
+}
+
+.drop-card-row .drop-card-toggle {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.75rem;
+}
+
+.drop-details {
+  padding: 0.25rem 0.75rem 0.75rem;
+  font-size: 0.85rem;
+}
+
+.drop-card-bench > .drop-details {
+  margin-top: 0.7rem;
+  padding: 0.7rem 0 0;
+  border-top: 1px solid var(--border);
+}
+
+.drop-details .facts {
+  margin-bottom: 0.75rem;
+}
+
+.drop-details-actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.downstream {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.5rem 0;
+}
+
+.downstream > .hint {
+  margin: 0;
+}
+
+.picker-empty,
+.picker-foot {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
 }

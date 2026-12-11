@@ -1,5 +1,6 @@
+import { CCTP_CHAINS } from '@cowprotocol/cow-drop-sdk'
 import type { Address } from 'viem'
-import { formatUnits } from 'viem'
+import { formatUnits, isAddress } from 'viem'
 import { useEffect, useState } from 'react'
 
 import {
@@ -12,6 +13,7 @@ import {
 } from '../lib/bridgeOut.js'
 import { fetchTokenList, findToken, type TokenInfo } from '../lib/tokenList.js'
 import { ChainLogo } from './ChainLogo.js'
+import { RecipientField } from './DropPicker.js'
 import { Select } from './Select.js'
 import { TokenPicker } from './TokenPicker.js'
 import { Tooltip } from './Tooltip.js'
@@ -28,6 +30,7 @@ export function BridgeFields({
   onChange,
   onSuggest,
   bridgedSymbol,
+  owner,
 }: {
   chainId: number
   value: BridgeForm
@@ -36,6 +39,8 @@ export function BridgeFields({
   onSuggest: (patch: Partial<BridgeForm>) => void
   /** The token the drop bridges, for labels and for the destination token's default. */
   bridgedSymbol: string
+  /** The drop's owner, which the recipient picker compares a drop's own owner against. */
+  owner: string
 }) {
   const update = (patch: Partial<BridgeForm>) => onChange({ ...value, ...patch })
   const destinations = bridgeDestinations(value.protocol, chainId)
@@ -73,11 +78,18 @@ export function BridgeFields({
     setFees(null)
     try {
       const quote = await fetchCctpFees(chainId, value.destinationChainId)
+      const mint = `up to ${formatUnits(quote.forwardFee, 6)} USDC to mint`
+      // A zero fast fee means this chain's standard transfer is already fast: nothing to pay for.
+      if (quote.fastBps === 0) {
+        update({ cctpForwardFee: formatUnits(quote.forwardFee, 6), cctpFast: false, cctpMaxFeeBps: '' })
+        setFees(`Standard is already fast from ${chainName(chainId)}, so Circle asks nothing for fast. It asks ${mint}.`)
+        return
+      }
       update({
         cctpForwardFee: formatUnits(quote.forwardFee, 6),
         ...(value.cctpFast ? { cctpMaxFeeBps: String(quote.fastBps) } : {}),
       })
-      setFees(`Circle asks ${quote.fastBps} bps for fast, and up to ${formatUnits(quote.forwardFee, 6)} USDC to mint.`)
+      setFees(`Circle asks ${quote.fastBps} bps for fast, and ${mint}.`)
     } catch (cause) {
       setFees(`Could not ask Circle: ${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {
@@ -133,17 +145,35 @@ export function BridgeFields({
           onChange={(id) => update({ destinationChainId: id, outputToken: '' })}
         />
 
-        <label>
-          <span className="label-text">
-            Recipient
-            <Tooltip title="Recipient">Who gets it on the other chain. Blank means the owner.</Tooltip>
-          </span>
-          <input
-            placeholder="0x…"
-            value={value.recipient}
-            onChange={(event) => update({ recipient: event.target.value })}
-          />
-        </label>
+        <RecipientField
+          label={
+            <>
+              Recipient
+              <Tooltip title="Recipient">
+                <span>Who gets it on {chainName(value.destinationChainId)}. Blank means the owner.</span>
+                <span>
+                  One of your drops there carries on from it: a swap, a payment, another bridge. Nothing
+                  activates it on arrival, so hand it to the keeper with this one.
+                </span>
+              </Tooltip>
+            </>
+          }
+          value={value.recipient}
+          onChange={(recipient) => update({ recipient })}
+          placeholder="0x…, or one of your drops"
+          constraints={{
+            chainId: value.destinationChainId,
+            token:
+              value.protocol === 'cctp'
+                ? CCTP_CHAINS[value.destinationChainId]?.usdc
+                : isAddress(value.outputToken)
+                  ? value.outputToken
+                  : undefined,
+            activation: 'keeper',
+          }}
+          pickerTitle={`Send to one of your drops on ${chainName(value.destinationChainId)}`}
+          owner={owner}
+        />
 
         {value.protocol === 'across' ? (
           <>

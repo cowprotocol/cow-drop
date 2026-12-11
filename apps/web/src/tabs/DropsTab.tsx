@@ -14,11 +14,11 @@ import {
 } from '../components/ListFilters.js'
 import { Section } from '../components/Section.js'
 import { Tooltip } from '../components/Tooltip.js'
-import { useDropList } from '../components/DropList.js'
+import { RETRY_MS, useDropList } from '../components/DropList.js'
 import { isUserRejection, signTypedDataWith } from '../lib/chain.js'
 import type { MergedDrop } from '../lib/dropList.js'
-import { exportKeeperRecipes, keeperUrl } from '../lib/keeper.js'
-import { saveDrop } from '../lib/storage.js'
+import { exportKeeperRecipes, keeperUrl, registerWithKeeper } from '../lib/keeper.js'
+import { markSentToKeeper, saveDrop } from '../lib/storage.js'
 
 /**
  * Every drop associated with the connected account, from both sides that know anything about one.
@@ -33,6 +33,7 @@ export function DropsTab({
   revision,
   currentAddress,
   onLoad,
+  onError,
 }: {
   account: Address | null
   /** Bumped by the shell whenever a drop is written, so this re-reads `localStorage`. */
@@ -40,16 +41,24 @@ export function DropsTab({
   currentAddress: Address | null
   /** Loads the recipe *and* moves to the Recipes tab — a load that left you here looks like nothing. */
   onLoad: (recipe: DropRecipeJson) => void
+  /** The page-level error, shown as a toast, for a keeper refusing a drop sent from here. */
+  onError: (message: string | null) => void
 }) {
-  const { groups, remote, remoteFailed, loading, total, reload, forget } = useDropList(account, revision)
+  const { groups, remotes, failedChains, remoteFailed, loading, total, reload, forget } = useDropList(
+    account,
+    revision,
+  )
   /** Key of the drop whose Forget was clicked, waiting to be confirmed. */
   const [pendingForget, setPendingForget] = useState<string | null>(null)
+  /** Keys of the drops being handed to the keeper right now. */
+  const [sending, setSending] = useState<ReadonlySet<string>>(new Set())
   /** The recipe recovery below: in flight, how many came back, and why it did not. */
   const [recovering, setRecovering] = useState(false)
   const [recovered, setRecovered] = useState<number | null>(null)
   const [recoverError, setRecoverError] = useState<string | null>(null)
   const hasKeeper = keeperUrl() !== null
-  const keeperChain = remote ? (getDropChain(remote.chainId)?.name ?? `chain ${remote.chainId}`) : null
+  /** The chains a keeper answered for, named: "Gnosis, Base and Polygon". */
+  const keeperChains = remotes.length > 0 ? listNames(remotes.map((remote) => remote.chainId)) : null
 
   /*
    * With no wallet connected there is no account to compare an owner against, so nothing is "somebody
@@ -77,24 +86,71 @@ export function DropsTab({
     [primary, chain, owner],
   )
 
-  /** One signature for all the rows: a prompt per drop teaches people to click through prompts. */
+  /** The rows on screen that sending would help, for the button that sends them all. */
+  const unsent = shown.filter((drop) => drop.canSend)
+
+  /**
+   * Hand drops to their chains' keepers, one at a time. A refusal does not stop the rest: each is its
+   * own registration, and the toast names every one that failed.
+   */
+  const send = async (drops: MergedDrop[]) => {
+    onError(null)
+    setSending(new Set(drops.map((drop) => drop.key)))
+    const failures: string[] = []
+    for (const drop of drops) {
+      const saved = drop.saved!
+      try {
+        await registerWithKeeper({
+          recipe: saved.recipe,
+          address: saved.address,
+          appDataDocuments: saved.appDataDocuments,
+        })
+        markSentToKeeper({ address: saved.address, chainId: saved.chainId, url: keeperUrl(saved.chainId) ?? '' })
+      } catch (cause) {
+        failures.push(`${drop.label}: ${cause instanceof Error ? cause.message : String(cause)}`)
+      }
+      setSending((current) => new Set([...current].filter((key) => key !== drop.key)))
+    }
+    if (failures.length > 0) {
+      const sent = drops.length - failures.length
+      const head = drops.length > 1 ? `Sent ${sent} of ${drops.length} to the keeper. ` : ''
+      onError(head + failures.join(' · '))
+    }
+    reload()
+  }
+
+  /**
+   * One signature per chain for all its rows: a prompt per drop teaches people to click through
+   * prompts. Each chain's keeper binds the signature to its own chain, so one cannot cover two.
+   */
   const recover = async () => {
-    if (!account || !remote) return
+    if (!account) return
+    const chains = [...new Set(groups.keeperOnly.map((drop) => drop.chainId))]
+    if (chains.length === 0) return
 
     setRecovering(true)
     setRecovered(null)
     setRecoverError(null)
+    let count = 0
     try {
-      const drops = await exportKeeperRecipes({
-        owner: account,
-        chainId: remote.chainId,
-        sign: (typedData) => signTypedDataWith(remote.chainId, account, typedData),
-      })
-      // `saveDrop` re-derives the address, so a recipe that does not hash to it never lands.
-      for (const drop of drops) saveDrop({ address: drop.address, recipe: drop.recipe })
-      setRecovered(drops.length)
+      for (const chainId of chains) {
+        const drops = await exportKeeperRecipes({
+          owner: account,
+          chainId,
+          sign: (typedData) => signTypedDataWith(chainId, account, typedData),
+        })
+        // `saveDrop` re-derives the address, so a recipe that does not hash to it never lands.
+        for (const drop of drops) saveDrop({ address: drop.address, recipe: drop.recipe })
+        count += drops.length
+      }
+      setRecovered(count)
       reload()
     } catch (cause) {
+      // What came back before the failure is kept.
+      if (count > 0) {
+        setRecovered(count)
+        reload()
+      }
       setRecoverError(
         isUserRejection(cause)
           ? 'Signature rejected — nothing was fetched.'
@@ -115,7 +171,9 @@ export function DropsTab({
           drop={drop}
           currentAddress={currentAddress}
           pendingForget={pendingForget === drop.key}
+          sending={sending.has(drop.key)}
           onLoad={onLoad}
+          onSend={(target) => void send([target])}
           onForget={(target) => {
             forget(target)
             setPendingForget(null)
@@ -148,9 +206,16 @@ export function DropsTab({
           <button onClick={reload} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
+          {unsent.length > 1 ? (
+            <button onClick={() => void send(unsent)} disabled={sending.size > 0}>
+              {sending.size > 0 ? 'Sending…' : `Send ${unsent.length} to keeper`}
+            </button>
+          ) : null}
         </div>
 
-        {total === 0 ? <p className="hint">{emptyMessage({ hasKeeper, account, keeperChain, remoteFailed })}</p> : null}
+        {total === 0 ? (
+          <p className="hint">{emptyMessage({ hasKeeper, account, keeperChains, remoteFailed })}</p>
+        ) : null}
 
         {/* The endpoint requires an owner, so with no wallet there is nothing to ask it. */}
         {hasKeeper && !account && total > 0 ? (
@@ -186,22 +251,28 @@ export function DropsTab({
         {/* Not an empty list: a keeper that did not answer must never read as "you have nothing". */}
         {remoteFailed ? (
           <p className="hint warn-box">
-            The keeper did not answer, so this list is only what is in this browser.
+            {failedChains.length > 0
+              ? `The keeper for ${listNames(failedChains)} did not answer, so drops there are only what is in this browser.`
+              : 'The keeper did not answer, so this list is only what is in this browser.'}{' '}
+            Asking again every {RETRY_MS / 1000} seconds.
           </p>
         ) : null}
 
-        {remote?.truncated ? (
-          <p className="hint">
-            Showing the {remote.drops.length} newest of {remote.total} the keeper holds for this account.
-          </p>
-        ) : null}
+        {remotes
+          .filter((remote) => remote.truncated)
+          .map((remote) => (
+            <p className="hint" key={remote.chainId}>
+              Showing the {remote.drops.length} newest of {remote.total} the keeper holds for this account on{' '}
+              {listNames([remote.chainId])}.
+            </p>
+          ))}
       </Section>
 
       {groups.keeperOnly.length > 0 ? (
         <Section
           title={
             <>
-              The keeper for {keeperChain} also has <Count n={groups.keeperOnly.length} />
+              The keeper also has <Count n={groups.keeperOnly.length} />
             </>
           }
           open={false}
@@ -254,10 +325,10 @@ export function DropsTab({
         </Section>
       ) : null}
 
-      {hasKeeper && keeperChain ? (
+      {hasKeeper && keeperChains ? (
         <p className="hint">
-          This keeper watches <strong>{keeperChain}</strong> only. Drops on other chains come from this
-          browser's own records, with keeper status unknown.
+          The keeper watches <strong>{keeperChains}</strong>. Drops on other chains come from this browser's
+          own records, with keeper status unknown.
         </p>
       ) : null}
     </>
@@ -278,7 +349,7 @@ function Count({ n }: { n: number }) {
 function emptyMessage(context: {
   hasKeeper: boolean
   account: Address | null
-  keeperChain: string | null
+  keeperChains: string | null
   remoteFailed: boolean
 }): string {
   if (context.remoteFailed) return 'The keeper did not answer, and this browser has nothing saved.'
@@ -289,6 +360,12 @@ function emptyMessage(context: {
     return 'Nothing saved in this browser. Connect a wallet to also see what the keeper holds for your account.'
   }
   return `Nothing in this browser, and the keeper${
-    context.keeperChain ? ` for ${context.keeperChain}` : ''
+    context.keeperChains ? ` for ${context.keeperChains}` : ''
   } has no drop naming this account.`
+}
+
+/** Chain names as a list a sentence can hold: "Gnosis", "Gnosis and Base", "Gnosis, Base and Polygon". */
+function listNames(chainIds: number[]): string {
+  const names = [...new Set(chainIds)].map((id) => getDropChain(id)?.name ?? `chain ${id}`)
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }

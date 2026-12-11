@@ -4,20 +4,15 @@ import {
   CCTP_FAST,
   CCTP_TOKEN_MESSENGER,
   DropChainId,
-  bridgeActivationHook,
-  compileRecipe,
   getDropChain,
-  postHookAppDataDocument,
   type BridgeRoute,
   type DropRecipeJson,
   type DropStepJson,
 } from '@cowprotocol/cow-drop-sdk'
-import { formatUnits, isAddress, keccak256, parseUnits, toBytes, type Address } from 'viem'
-
-import { listDrops } from './storage.js'
+import { formatUnits, isAddress, parseUnits, type Address } from 'viem'
 
 /**
- * Bridging a drop's balance out to another chain: a bridge drop, and the swap drop that may feed it.
+ * Bridging a drop's balance out to another chain.
  *
  * Not the Bridge tab, which funds a drop *from* another chain.
  */
@@ -57,69 +52,6 @@ export function bridgeDestinations(protocol: BridgeProtocol, chainId: number): n
 export function cctpChainOfDomain(domain: number): number | undefined {
   const found = Object.entries(CCTP_CHAINS).find(([, chain]) => chain.domain === domain)
   return found ? Number(found[0]) : undefined
-}
-
-/**
- * Bridge drops this page has built or been handed, by address.
- *
- * A swap drop names its bridge drop only by address, so a swap recipe alone cannot say what happens to
- * its proceeds. This is how it is found again: from the URL that carried both, or the saved list.
- */
-const known = new Map<string, DropRecipeJson>()
-const key = (chainId: number, address: string) => `${chainId}:${address.toLowerCase()}`
-
-export function noteBridgeDrop(recipe: DropRecipeJson | null | undefined): void {
-  if (!recipe || !bridgeStepOf(recipe)) return
-  try {
-    known.set(key(recipe.chainId, compileRecipe(recipe).address), recipe)
-  } catch {
-    // Not a recipe that compiles, so not one to pair with anything.
-  }
-}
-
-export function findBridgeDrop(chainId: number, address: Address): DropRecipeJson | null {
-  const hit = known.get(key(chainId, address))
-  if (hit) return hit
-  const saved = listDrops().find(
-    (drop) => drop.chainId === chainId && drop.address.toLowerCase() === address.toLowerCase(),
-  )
-  if (!saved || !bridgeStepOf(saved.recipe)) return null
-  try {
-    return compileRecipe(saved.recipe).address.toLowerCase() === address.toLowerCase() ? saved.recipe : null
-  } catch {
-    return null
-  }
-}
-
-export interface BridgePair {
-  /** The bridge drop `recipe` pays, when `recipe` is a swap in front of one. */
-  bridge: DropRecipeJson | null
-  /** The appData documents `recipe` commits to, for the order book and the keeper. */
-  appDataDocuments: string[]
-}
-
-const UNPAIRED: BridgePair = { bridge: null, appDataDocuments: [] }
-
-/** What a recipe built elsewhere pays into, when that is a bridge drop this page knows. */
-export function pairOf(recipe: DropRecipeJson): BridgePair {
-  const trade = [...recipe.steps]
-    .reverse()
-    .find(
-      (step): step is Extract<DropStepJson, { type: 'presignSellAll' | 'sellBalanceViaHook' }> =>
-        step.type === 'presignSellAll' || step.type === 'sellBalanceViaHook',
-    )
-  if (!trade?.receiver) return UNPAIRED
-  const bridge = findBridgeDrop(recipe.chainId, trade.receiver)
-  if (!bridge) return UNPAIRED
-
-  // The document `swapThenBridge` commits to. Anything else still pays the bridge drop, but its hook
-  // is not one this page can name.
-  const compiled = compileRecipe(bridge)
-  const document = postHookAppDataDocument([
-    bridgeActivationHook({ deployment: compiled.deployment, owner: bridge.owner, setupData: compiled.setupData }),
-  ])
-  const committed = trade.appData?.toLowerCase() === keccak256(toBytes(document))
-  return { bridge, appDataDocuments: committed ? [document] : [] }
 }
 
 /** USDC's decimals on every chain CCTP serves here. */

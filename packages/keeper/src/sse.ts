@@ -25,7 +25,7 @@ export const SSE_HEADERS = {
  * inside `data:` silently ends the frame — the client would receive a truncated JSON fragment and
  * quietly drop it.
  */
-export function frame(event: { id?: number; name: string; data: unknown }): string {
+export function frame(event: { id?: number | string; name: string; data: unknown }): string {
   const id = event.id === undefined ? '' : `id: ${event.id}\n`
   return `${id}event: ${event.name}\ndata: ${JSON.stringify(event.data)}\n\n`
 }

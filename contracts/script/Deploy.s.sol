@@ -7,6 +7,7 @@ import {console} from "forge-std/console.sol";
 import {CowOrderPoster} from "src/CowOrderPoster.sol";
 import {DropExecutor} from "src/DropExecutor.sol";
 import {DropBungeeReceiver} from "src/bridge/DropBungeeReceiver.sol";
+import {ConvertHandler} from "src/handlers/ConvertHandler.sol";
 import {PaymentHandler} from "src/handlers/PaymentHandler.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
 import {IComposableCowLike, ISettlementLike} from "src/interfaces/IDropExternal.sol";
@@ -80,6 +81,7 @@ contract DeployScript is Script {
         address bridgeSteps;
         address sellBalanceHandler;
         address paymentHandler;
+        address convertHandler;
         address hookPaymentSteps;
         address cowOrderPoster;
         address bungeeReceiver;
@@ -249,6 +251,15 @@ contract DeployScript is Script {
             new PaymentHandler{salt: SALT}(DropExecutor(executor));
         }
 
+        // `PaymentHandler` with the price left open too: each order's minimum is signed by the recipe's
+        // pricer. Its recipes approve through `HookPaymentSteps` like a payment's, so it adds no step.
+        bytes memory convertHandlerInit = abi.encodePacked(type(ConvertHandler).creationCode, abi.encode(executor));
+        address convertHandler = _create2(convertHandlerInit);
+        if (convertHandler.code.length == 0) {
+            vm.broadcast();
+            new ConvertHandler{salt: SALT}(DropExecutor(executor));
+        }
+
         bytes memory hookPaymentInit =
             abi.encodePacked(type(HookPaymentSteps).creationCode, abi.encode(DropConfig.VAULT_RELAYER, paymentSteps));
         address hookPaymentSteps = _create2(hookPaymentInit);
@@ -293,6 +304,7 @@ contract DeployScript is Script {
             bridgeSteps: bridgeSteps,
             sellBalanceHandler: sellBalanceHandler,
             paymentHandler: paymentHandler,
+            convertHandler: convertHandler,
             hookPaymentSteps: hookPaymentSteps,
             cowOrderPoster: cowOrderPoster,
             bungeeReceiver: bungeeReceiver,
@@ -326,6 +338,7 @@ contract DeployScript is Script {
         console.log("bridgeSteps        ", d.bridgeSteps);
         console.log("sellBalanceHandler ", d.sellBalanceHandler);
         console.log("paymentHandler     ", d.paymentHandler);
+        console.log("convertHandler     ", d.convertHandler);
         console.log("hookPaymentSteps   ", d.hookPaymentSteps);
         console.log("cowOrderPoster     ", d.cowOrderPoster);
         console.log("bungeeReceiver     ", d.bungeeReceiver);
@@ -362,6 +375,7 @@ contract DeployScript is Script {
         vm.serializeAddress(obj, "bridgeSteps", d.bridgeSteps);
         vm.serializeAddress(obj, "sellBalanceHandler", d.sellBalanceHandler);
         vm.serializeAddress(obj, "paymentHandler", d.paymentHandler);
+        vm.serializeAddress(obj, "convertHandler", d.convertHandler);
         vm.serializeAddress(obj, "hookPaymentSteps", d.hookPaymentSteps);
         vm.serializeAddress(obj, "cowOrderPoster", d.cowOrderPoster);
         vm.serializeAddress(obj, "bungeeReceiver", d.bungeeReceiver);

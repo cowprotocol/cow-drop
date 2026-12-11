@@ -114,6 +114,11 @@ export interface DropAddresses {
   paymentHandler?: Address
   hookPaymentSteps?: Address
   /**
+   * `ConvertHandler`: `PaymentHandler` with the price left open too, for a gasless convert. Each
+   * order's minimum is signed by the recipe's pricer; its recipes approve through `HookPaymentSteps`.
+   */
+  convertHandler?: Address
+  /**
    * `GPv2Settlement` and `ComposableCoW`. Not cow-drop's own contracts and not inputs to a drop
    * address — but they *are* constructor inputs to the step contracts, so they belong to the
    * generation. Carried so a rescue can retire live orders without an RPC round-trip.

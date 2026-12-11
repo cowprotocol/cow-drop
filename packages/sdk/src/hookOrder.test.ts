@@ -2,7 +2,19 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { decodeFunctionData, encodeAbiParameters, getAddress, keccak256, toBytes, type Address, type Hex } from 'viem'
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  encodeAbiParameters,
+  getAddress,
+  hashTypedData,
+  keccak256,
+  recoverTypedDataAddress,
+  toBytes,
+  type Address,
+  type Hex,
+} from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, it } from 'vitest'
 
 import { describeRecipe, hasWarnings } from './describe.js'
@@ -10,8 +22,13 @@ import { HOOK_PAYMENT_STEPS_ABI, TOKEN_STEPS_ABI } from './generated/artifacts.j
 import { getDeployment } from './generated/deployments.js'
 import {
   COW_VAULT_RELAYER,
+  buildHookConvertOrder,
   buildHookOrder,
   buildHookPaymentOrder,
+  convertPriceTypedData,
+  decodeHookSignature,
+  encodeHookConvertData,
+  findHookConvert,
   encodeHookPaymentData,
   findHookPayment,
   decodeSellBalanceData,
@@ -26,8 +43,9 @@ import {
 import { cowDomainSeparator, orderUidFor } from './orderUid.js'
 import { COW_DROP_APP_DATA, COW_DROP_APP_DATA_DOCUMENT } from './appData.js'
 import { compileRecipe } from './recipe.js'
-import { paymentRequest, swapOnArrival } from './templates.js'
+import { convertIntoDrop, convertOnArrival, paymentRequest, swapOnArrival } from './templates.js'
 import { buildActivatePaymentTx, buildActivateTx } from './tx.js'
+import { dropActivationHook } from './dropActivation.js'
 
 interface HookFixture {
   name: string
@@ -48,6 +66,15 @@ const here = dirname(fileURLToPath(import.meta.url))
 const fixtures: {
   hookOrders: HookFixture[]
   hookPayments: (HookFixture & { hookTarget: Address })[]
+  hookConverts: (HookFixture & {
+    hookTarget: Address
+    handler: Address
+    chainId: number
+    pricer: Address
+    orderHash: Hex
+    priceDigest: Hex
+    priceSignature: Hex
+  })[]
 } = JSON.parse(
   readFileSync(resolve(here, '../../../contracts/deployments/derivation-fixtures.json'), 'utf8'),
 )
@@ -460,5 +487,247 @@ describe('paymentViaHook', () => {
         ],
       }),
     ).toThrow(/cannot share a recipe/)
+  })
+})
+
+/** The key `Fixtures.s.sol` signs with, from the same seed. A fixture's, never a real one. */
+const FIXTURE_PRICER = privateKeyToAccount(keccak256(toBytes('cow-drop fixture pricer')))
+
+describe('hook converts match the contract', () => {
+  for (const fixture of fixtures.hookConverts) {
+    const template = { prefix: fixture.appDataPrefix, suffix: fixture.appDataSuffix }
+    const deployment = { chainId: fixture.chainId, convertHandler: fixture.handler }
+
+    it(`${fixture.name}: encodes the static input the handler decodes`, () => {
+      expect(FIXTURE_PRICER.address).toBe(fixture.pricer)
+      expect(
+        encodeHookConvertData({
+          buyToken: getAddress('0x000000000000000000000000000000000000b111'),
+          receiver: getAddress('0x000000000000000000000000000000000000beef'),
+          owner: fixture.owner,
+          pricer: fixture.pricer,
+          validitySeconds: 1800n,
+          strict: false,
+          appData: keccak256(toBytes('appData')),
+          appDataTemplate: template,
+        }),
+      ).toBe(fixture.staticInput)
+    })
+
+    it(`${fixture.name}: asks the pricer to sign the digest the handler checks`, async () => {
+      const typedData = convertPriceTypedData({ deployment, drop: fixture.drop, orderHash: fixture.orderHash })
+      expect(hashTypedData(typedData)).toBe(fixture.priceDigest)
+      expect(await FIXTURE_PRICER.signTypedData(typedData)).toBe(fixture.priceSignature)
+    })
+
+    it(`${fixture.name}: carries the recipe and the price signature as the handler reads them`, () => {
+      expect(
+        encodeAbiParameters(
+          [{ type: 'bytes' }, { type: 'bytes' }],
+          [
+            encodeAbiParameters([{ type: 'address' }, { type: 'bytes' }], [fixture.owner, fixture.setupData]),
+            fixture.priceSignature,
+          ],
+        ),
+      ).toBe(fixture.offchainInput)
+    })
+  }
+})
+
+describe('convertViaHook', () => {
+  const PRICER = privateKeyToAccount(keccak256(toBytes('a pricer for these tests')))
+  const compiled = compileRecipe(
+    convertOnArrival({ chainId: 100, owner: OWNER, buyToken: COW, pricer: PRICER.address, activation: 'hook' }),
+  )
+  const { deployment, setupData } = compiled
+
+  const offchainInputOf = (signature: Hex) => decodeHookSignature(signature).offchainInput
+
+  it('compiles to the payment approval step and a registration of the convert handler', () => {
+    const [approve, register] = compiled.recipe.calls
+    expect(compiled.recipe.calls).toHaveLength(2)
+    expect(approve!.target).toBe(deployment.hookPaymentSteps)
+    expect(approve!.isDelegateCall).toBe(true)
+    expect(register!.target).toBe(deployment.composableCow)
+
+    const found = findHookConvert(deployment, setupData)!
+    expect(found.params.handler).toBe(deployment.convertHandler)
+    expect(found.data).toMatchObject({ buyToken: COW, receiver: OWNER, owner: OWNER, pricer: PRICER.address })
+  })
+
+  it('reads as a recipe with nothing to warn about', () => {
+    const described = describeRecipe(setupData, deployment)
+    expect(described.steps.map((step) => step.known?.contract)).toEqual(['HookPaymentSteps', 'ComposableCoW'])
+    expect(hasWarnings(described)).toBe(false)
+  })
+
+  it('builds an order at the minimum it is given, signed by the pricer, with a hook naming the token', async () => {
+    const built = await buildHookConvertOrder({
+      deployment,
+      owner: OWNER,
+      setupData,
+      sellToken: WXDAI,
+      balance: 10n ** 21n,
+      minBuyAmount: 42n * 10n ** 18n,
+      now: NOW,
+      signPrice: (typedData) => PRICER.signTypedData(typedData),
+    })
+
+    expect(built.payload).toMatchObject({
+      sellToken: WXDAI,
+      buyToken: COW,
+      receiver: OWNER,
+      sellAmount: (10n ** 21n).toString(),
+      buyAmount: (42n * 10n ** 18n).toString(),
+      signingScheme: 'eip1271',
+      from: compiled.address,
+    })
+    expect(JSON.parse(built.appDataDocument!).metadata.hooks.pre).toEqual([
+      {
+        callData: buildActivatePaymentTx({ deployment, owner: OWNER, setupData, sellToken: WXDAI }).data,
+        gasLimit: '800000',
+        target: deployment.paymentSteps,
+      },
+    ])
+
+    const [recipe, priceSignature] = decodeAbiParameters(
+      [{ type: 'bytes' }, { type: 'bytes' }],
+      offchainInputOf(built.signature),
+    )
+    expect(recipe).toBe(encodeAbiParameters([{ type: 'address' }, { type: 'bytes' }], [OWNER, setupData]))
+    const orderHash = `0x${built.orderUid.slice(2, 66)}` as Hex
+    expect(
+      await recoverTypedDataAddress({
+        ...convertPriceTypedData({ deployment, drop: compiled.address, orderHash }),
+        signature: priceSignature,
+      }),
+    ).toBe(PRICER.address)
+  })
+
+  it('builds the follow-up order with no hook, still priced', async () => {
+    const followUp = await buildHookConvertOrder({
+      deployment,
+      owner: OWNER,
+      setupData,
+      sellToken: WXDAI,
+      balance: 10n ** 21n,
+      minBuyAmount: 1n,
+      now: NOW,
+      hook: false,
+      signPrice: (typedData) => PRICER.signTypedData(typedData),
+    })
+    expect(followUp.order.appData).toBe(COW_DROP_APP_DATA)
+    const [recipe, priceSignature] = decodeAbiParameters(
+      [{ type: 'bytes' }, { type: 'bytes' }],
+      offchainInputOf(followUp.signature),
+    )
+    expect(recipe).toBe('0x')
+    expect(priceSignature).not.toBe('0x')
+  })
+
+  it('needs no signature when anyone may price, and sends none', async () => {
+    const open = compileRecipe(convertOnArrival({ chainId: 100, owner: OWNER, buyToken: COW, activation: 'hook' }))
+    const built = await buildHookConvertOrder({
+      deployment,
+      owner: OWNER,
+      setupData: open.setupData,
+      sellToken: WXDAI,
+      balance: 10n ** 21n,
+      minBuyAmount: 1n,
+      now: NOW,
+      hook: false,
+    })
+    expect(offchainInputOf(built.signature)).toBe('0x')
+  })
+
+  it('refuses to build an order its pricer has not signed, one at no price, and one in the buy token', async () => {
+    const base = { deployment, owner: OWNER, setupData, balance: 1n, now: NOW }
+    await expect(buildHookConvertOrder({ ...base, sellToken: WXDAI, minBuyAmount: 1n })).rejects.toThrow(/pricer/)
+    await expect(
+      buildHookConvertOrder({ ...base, sellToken: WXDAI, minBuyAmount: 0n, signPrice: PRICER.signTypedData }),
+    ).rejects.toThrow(/positive minimum/)
+    await expect(
+      buildHookConvertOrder({ ...base, sellToken: COW, minBuyAmount: 1n, signPrice: PRICER.signTypedData }),
+    ).rejects.toThrow(/needs no order/)
+  })
+
+  it('is strict under a time window, and hands the handler to the approval step to mark the run', () => {
+    const windowed = compileRecipe(
+      convertOnArrival({
+        chainId: 100,
+        owner: OWNER,
+        buyToken: COW,
+        pricer: PRICER.address,
+        activation: 'hook',
+        notAfter: 2_000_000_000n,
+      }),
+    )
+    const approve = windowed.recipe.calls.find((call) => call.target === deployment.hookPaymentSteps)!
+    expect(findHookConvert(deployment, windowed.setupData)!.data.strict).toBe(true)
+    expect(decodeFunctionData({ abi: HOOK_PAYMENT_STEPS_ABI, data: approve.callData }).args![2]).toBe(
+      deployment.convertHandler,
+    )
+  })
+
+  it('cannot share a recipe with a payment, which reads the same activator-named token', () => {
+    const json = paymentRequest({ chainId: 100, owner: OWNER, buyToken: COW, buyAmount: 1n, activation: 'hook' })
+    expect(() =>
+      compileRecipe({
+        ...json,
+        steps: [...json.steps, { type: 'convertViaHook', buyToken: COW, validitySeconds: 1800 }],
+      }),
+    ).toThrow(/cannot share a recipe/)
+  })
+})
+
+describe('convertIntoDrop', () => {
+  const PRICER = privateKeyToAccount(keccak256(toBytes('a pricer for these tests')))
+  // Any drop that runs on plain activation; a bridge drop is the one this is for.
+  const receiver = swapOnArrival({
+    chainId: 100,
+    owner: OWNER,
+    sellToken: WXDAI,
+    buyToken: COW,
+    limitPrice: { price: '1', sellDecimals: 18, buyDecimals: 18 },
+  })
+  const postHook = dropActivationHook({ receiver, paidIn: WXDAI })
+
+  it('runs the receiver from every gasless order: the hooked one and the follow-up alike', async () => {
+    const { recipe, appDataDocuments } = convertIntoDrop({
+      chainId: 100,
+      owner: OWNER,
+      buyToken: WXDAI,
+      pricer: PRICER.address,
+      receiver,
+      activation: 'hook',
+    })
+    const { deployment, setupData } = compileRecipe(recipe)
+    const order = (hook: boolean) =>
+      buildHookConvertOrder({
+        deployment,
+        owner: OWNER,
+        setupData,
+        sellToken: COW,
+        balance: 10n ** 18n,
+        minBuyAmount: 1n,
+        now: NOW,
+        hook,
+        signPrice: (typedData) => PRICER.signTypedData(typedData),
+      })
+
+    const hooked = await order(true)
+    expect(hooked.payload.receiver).toBe(compileRecipe(receiver).address)
+    expect(JSON.parse(hooked.appDataDocument!).metadata.hooks.post).toEqual([
+      { callData: postHook.callData, gasLimit: String(postHook.gasLimit), target: postHook.target },
+    ])
+
+    const followUp = await order(false)
+    expect(followUp.order.appData).toBe(keccak256(toBytes(appDataDocuments[0]!)))
+  })
+
+  it('carries the post-hook on a converted order sent by transaction too', () => {
+    const { recipe, appDataDocuments } = convertIntoDrop({ chainId: 100, owner: OWNER, buyToken: WXDAI, receiver })
+    const step = recipe.steps.find((s) => s.type === 'convert')!
+    expect(step.appData).toBe(keccak256(toBytes(appDataDocuments[0]!)))
   })
 })

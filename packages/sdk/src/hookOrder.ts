@@ -14,7 +14,7 @@ import {
 
 import { knownAppDataDocument } from './appData.js'
 import { decodeRecipe, deriveDropAddress } from './encoding.js'
-import { cowDomainSeparator, orderUidFor, type CowOrderData } from './orderUid.js'
+import { cowDomainSeparator, hashCowOrder, orderUidFor, type CowOrderData } from './orderUid.js'
 import { buildActivatePaymentTx, buildActivateTx } from './tx.js'
 import type { DropDeployment, LimitPriceFraction } from './types.js'
 
@@ -162,7 +162,7 @@ export function hookAppDataTemplate(params: {
   gasLimit?: bigint
   /** The contract the hook calls. Defaults to the executor; a payment's hook calls `PaymentSteps`. */
   target?: Address
-  /** Run after the trade, e.g. `bridgeActivationHook` for an order paying a bridge drop. */
+  /** Run after the trade, e.g. `dropActivationHook` for an order paying another drop. */
   postHooks?: readonly AppDataHook[]
 }): AppDataTemplate {
   const gasLimit = params.gasLimit ?? DEFAULT_HOOK_GAS_LIMIT
@@ -448,8 +448,191 @@ export function buildHookPaymentOrder(params: {
   })
 }
 
+/** `ConvertHandler.Data`: what a recipe commits a gasless convert to. No price: each order names one. */
+export interface HookConvertData {
+  buyToken: Address
+  receiver: Address
+  /** The recipe's owner, who may price an order in the pricer's place. */
+  owner: Address
+  /** Whose signature prices an order, or zero for anyone. */
+  pricer: Address
+  validitySeconds: bigint
+  /** Whether every order needs its own hook to have run the recipe. */
+  strict: boolean
+  /** The appData of an order posted with no hook. */
+  appData: Hex
+  appDataTemplate: AppDataTemplate
+}
+
+const HOOK_CONVERT_DATA_PARAMS = [
+  {
+    type: 'tuple',
+    components: [
+      { name: 'buyToken', type: 'address' },
+      { name: 'receiver', type: 'address' },
+      { name: 'owner', type: 'address' },
+      { name: 'pricer', type: 'address' },
+      { name: 'validitySeconds', type: 'uint256' },
+      { name: 'strict', type: 'bool' },
+      { name: 'appData', type: 'bytes32' },
+      { name: 'appDataPrefix', type: 'bytes' },
+      { name: 'appDataSuffix', type: 'bytes' },
+    ],
+  },
+] as const
+
+/** `abi.encode(ConvertHandler.Data)`, the handler's `staticInput`. */
+export function encodeHookConvertData(data: HookConvertData): Hex {
+  return encodeAbiParameters(HOOK_CONVERT_DATA_PARAMS, [
+    {
+      buyToken: data.buyToken,
+      receiver: data.receiver,
+      owner: data.owner,
+      pricer: data.pricer,
+      validitySeconds: data.validitySeconds,
+      strict: data.strict,
+      appData: data.appData,
+      appDataPrefix: stringToHex(data.appDataTemplate.prefix),
+      appDataSuffix: stringToHex(data.appDataTemplate.suffix),
+    },
+  ])
+}
+
+export function decodeHookConvertData(staticInput: Hex): HookConvertData {
+  const [raw] = decodeAbiParameters(HOOK_CONVERT_DATA_PARAMS, staticInput)
+  return {
+    buyToken: raw.buyToken,
+    receiver: raw.receiver,
+    owner: raw.owner,
+    pricer: raw.pricer,
+    validitySeconds: raw.validitySeconds,
+    strict: raw.strict,
+    appData: raw.appData,
+    appDataTemplate: { prefix: hexToString(raw.appDataPrefix), suffix: hexToString(raw.appDataSuffix) },
+  }
+}
+
+/** A `ConvertHandler` registration found in a recipe. */
+export interface HookConvertRegistration {
+  params: SellBalanceRegistration['params']
+  data: HookConvertData
+}
+
+/** The gasless convert a recipe registers, read back out of its committed bytes. */
+export function findHookConvert(
+  deployment: Pick<DropDeployment, 'composableCow' | 'convertHandler'>,
+  setupData: Hex,
+): HookConvertRegistration | undefined {
+  const params = registrationsOf(deployment.composableCow, deployment.convertHandler, setupData)[0]
+  return params && { params, data: decodeHookConvertData(params.staticInput) }
+}
+
+/**
+ * What a convert drop's pricer signs to vouch for one order's minimum: `ConvertHandler.priceDigest`.
+ *
+ * The handler's own domain, not the settlement's, and naming the drop: a signature over the bare order
+ * hash would also be a CoW signature for the same order placed from the pricer's own account.
+ */
+export function convertPriceTypedData(params: {
+  deployment: Pick<DropDeployment, 'chainId' | 'convertHandler'>
+  drop: Address
+  /** The order's EIP-712 hash under the settlement's domain, as `isValidSignature` receives it. */
+  orderHash: Hex
+}) {
+  const { convertHandler } = params.deployment
+  if (!convertHandler) throw new Error('this generation has no ConvertHandler')
+  return {
+    domain: {
+      name: 'cow-drop ConvertHandler',
+      version: '1',
+      chainId: params.deployment.chainId,
+      verifyingContract: convertHandler,
+    },
+    types: {
+      ConvertPrice: [
+        { name: 'drop', type: 'address' },
+        { name: 'order', type: 'bytes32' },
+      ],
+    },
+    primaryType: 'ConvertPrice' as const,
+    message: { drop: params.drop, order: params.orderHash },
+  }
+}
+
+export type ConvertPriceTypedData = ReturnType<typeof convertPriceTypedData>
+
+/**
+ * The order to post for a gasless convert drop that received `sellToken`, priced at `minBuyAmount`.
+ *
+ * The recipe names neither the token nor the price, so the caller does, and the recipe's pricer signs
+ * the result: pass `signPrice`, which is handed the typed data to sign. Not needed when the recipe has
+ * no pricer. An arrival already in the buy token has no order: activate with that token instead.
+ */
+export async function buildHookConvertOrder(params: {
+  deployment: DropDeployment
+  owner: Address
+  setupData: Hex
+  sellToken: Address
+  balance: bigint
+  minBuyAmount: bigint
+  now: number
+  clockSkewSeconds?: number
+  /** `false` for a follow-up order with no hook. See `hookNeeded`. */
+  hook?: boolean
+  signPrice?: (typedData: ConvertPriceTypedData) => Promise<Hex>
+}): Promise<HookOrder> {
+  const registration = findHookConvert(params.deployment, params.setupData)
+  if (!registration) throw new Error('this recipe registers no ConvertHandler order to post')
+  const { data } = registration
+
+  if (params.balance <= 0n) throw new Error('nothing to sell: the drop holds none of the sell token')
+  if (params.minBuyAmount <= 0n) throw new Error('a convert order needs a positive minimum')
+  if (params.sellToken.toLowerCase() === data.buyToken.toLowerCase()) {
+    throw new Error('an arrival already in the buy token needs no order; activate with that token to forward it')
+  }
+
+  const priced = data.pricer.toLowerCase() !== ZERO_ADDRESS
+  if (priced && !params.signPrice) throw new Error('this recipe names a pricer, so its orders need its signature')
+
+  const prepared = prepareHookOrder({
+    ...params,
+    terms: { ...data, sellToken: params.sellToken, buyAmount: params.minBuyAmount },
+    hookSellToken: params.sellToken,
+  })
+  const { deployment } = params
+  const orderHash = hashCowOrder(prepared.order, cowDomainSeparator(deployment.chainId, deployment.settlement))
+  const signature = priced
+    ? await params.signPrice!(convertPriceTypedData({ deployment, drop: prepared.drop, orderHash }))
+    : '0x'
+  // `ConvertHandler` reads `abi.encode(recipe, priceSignature)`, and wholly empty as both empty.
+  const offchainInput =
+    prepared.recipeInput === '0x' && signature === '0x'
+      ? '0x'
+      : encodeAbiParameters([{ type: 'bytes' }, { type: 'bytes' }], [prepared.recipeInput, signature])
+  return finishHookOrder(prepared, registration.params, offchainInput)
+}
+
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+
 /** Everything after the terms are settled: deadline, appData, signature, uid, payload. */
-function assembleHookOrder(params: {
+function assembleHookOrder(
+  params: Parameters<typeof prepareHookOrder>[0] & { registration: SellBalanceRegistration['params'] },
+): HookOrder {
+  const prepared = prepareHookOrder(params)
+  return finishHookOrder(prepared, params.registration, prepared.recipeInput)
+}
+
+interface PreparedHookOrder {
+  drop: Address
+  order: CowOrderData
+  orderUid: Hex
+  appDataDocument: string | undefined
+  /** `abi.encode(owner, setupData)` for an order with the hook, `0x` for one without. */
+  recipeInput: Hex
+}
+
+/** The order itself: deadline, appData and uid. Its signature is `finishHookOrder`'s. */
+function prepareHookOrder(params: {
   deployment: DropDeployment
   owner: Address
   setupData: Hex
@@ -457,7 +640,6 @@ function assembleHookOrder(params: {
   now: number
   clockSkewSeconds?: number
   hook?: boolean
-  registration: SellBalanceRegistration['params']
   terms: {
     sellToken: Address
     buyToken: Address
@@ -470,7 +652,7 @@ function assembleHookOrder(params: {
   }
   /** Set when the hook must name the token being sold. */
   hookSellToken?: Address
-}): HookOrder {
+}): PreparedHookOrder {
   const { deployment, owner, setupData, balance, terms } = params
 
   const validity = Number(terms.validitySeconds)
@@ -506,17 +688,22 @@ function assembleHookOrder(params: {
   }
 
   const drop = deriveDropAddress({ deployment, owner, setupData })
-  const signature = encodeHookSignature(order, params.registration, templated ? { owner, setupData } : undefined)
   const orderUid = orderUidFor(order, drop, cowDomainSeparator(deployment.chainId, deployment.settlement))
+  const recipeInput = templated
+    ? encodeAbiParameters([{ type: 'address' }, { type: 'bytes' }], [owner, setupData])
+    : '0x'
+  return { drop, order, orderUid, appDataDocument, recipeInput }
+}
 
-  return {
-    drop,
-    order,
-    orderUid,
-    signature,
-    appDataDocument,
-    payload: toHookOrderPayload(order, drop, signature),
-  }
+/** The signature and the payload, around whatever `offchainInput` the handler reads. */
+function finishHookOrder(
+  prepared: PreparedHookOrder,
+  registration: SellBalanceRegistration['params'],
+  offchainInput: Hex,
+): HookOrder {
+  const { drop, order, orderUid, appDataDocument } = prepared
+  const signature = encodeAbiParameters(SIGNATURE_PARAMS, [order, { proof: [], params: registration, offchainInput }])
+  return { drop, order, orderUid, signature, appDataDocument, payload: toHookOrderPayload(order, drop, signature) }
 }
 
 /**
@@ -548,6 +735,15 @@ export function encodeHookSignature(
     ? encodeAbiParameters([{ type: 'address' }, { type: 'bytes' }], [recipe.owner, recipe.setupData])
     : '0x'
   return encodeAbiParameters(SIGNATURE_PARAMS, [order, { proof: [], params, offchainInput }])
+}
+
+/** What a hook order's ERC-1271 signature carries: the registration, and the handler's offchain input. */
+export function decodeHookSignature(signature: Hex): {
+  params: SellBalanceRegistration['params']
+  offchainInput: Hex
+} {
+  const [, payload] = decodeAbiParameters(SIGNATURE_PARAMS, signature)
+  return { params: payload.params, offchainInput: payload.offchainInput }
 }
 
 function toHookOrderPayload(order: CowOrderData, drop: Address, signature: Hex) {

@@ -1,9 +1,13 @@
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http'
 import type { Logger } from '@cowprotocol/cow-drop-watch-tower'
 import { silentLogger } from '@cowprotocol/cow-drop-watch-tower'
+import type { Address } from 'viem'
 
+import type { EventBus, KeeperEvent } from './events.js'
+import { matches } from './events.js'
 import { stalledLoops, type ChainLoops } from './liveness.js'
 import { applyCors } from './server.js'
+import { frame, keepalive, retryAfter, SSE_HEADERS } from './sse.js'
 
 /** One chain's HTTP surface, and the network name it is mounted under. */
 export interface ChainMount {
@@ -13,7 +17,19 @@ export interface ChainMount {
   handler: RequestListener
   /** The chain's polling loops, for `/metrics` and the `degraded` list on `/v1/health`. */
   loops?: Partial<ChainLoops>
+  /** The chain's events, for the merged `/v1/events`. A mount without it is left out of that stream. */
+  stream?: ChainStream
 }
+
+/** What the merged event stream needs from one chain. */
+export interface ChainStream {
+  events: EventBus
+  /** The `hello` snapshot for a filter of lowercase addresses. See `dropSnapshots` in `./server.ts`. */
+  snapshot(filter: { drops: Address[]; owners: Address[] }): Promise<unknown[]>
+}
+
+const ADDRESS = /^0x[0-9a-f]{40}$/
+const SCOPED_DROP = /^\d+:0x[0-9a-f]{40}$/
 
 /**
  * One server for every chain this process keeps, each under its own network name.
@@ -27,18 +43,21 @@ export interface ChainMount {
  * single-chain keeper always served, so nothing pointed at one breaks.
  *
  * `GET /v1/networks` lists what is mounted where, and with several chains `GET /v1/health` is process
- * liveness. `GET /metrics` is every chain's loops in Prometheus' text format, which is what to alert
- * on. Anything else outside a mount is a 404 naming the networks, so a typo in a base URL says what
- * would have worked.
+ * liveness and `GET /v1/events` is every chain's events on one stream (see `streamAll`). `GET /metrics`
+ * is every chain's loops in Prometheus' text format, which is what to alert on. Anything else outside a
+ * mount is a 404 naming the networks, so a typo in a base URL says what would have worked.
  */
 export function createMultiChainServer(options: {
   mounts: readonly ChainMount[]
   allowOrigin?: string
   logger?: Logger
+  keepaliveMs?: number
 }): Server {
-  const { mounts, allowOrigin = '*', logger = silentLogger } = options
+  const { mounts, allowOrigin = '*', logger = silentLogger, keepaliveMs = 15_000 } = options
   const byNetwork = new Map(mounts.map((mount) => [mount.network, mount]))
   const only = mounts.length === 1 ? mounts[0] : undefined
+  /** Advertised, so a client can tell this keeper from one that predates the merged stream. */
+  const merged = only === undefined && mounts.some((mount) => mount.stream)
 
   return createServer((request, response) => {
     try {
@@ -64,6 +83,7 @@ export function createMultiChainServer(options: {
     if (request.method === 'GET' && url.pathname.replace(/\/+$/, '') === '/v1/networks') {
       return send(request, response, 200, {
         networks: mounts.map(({ chainId, network }) => ({ chainId, network, path: `/${network}/v1` })),
+        ...(merged ? { events: '/v1/events' } : {}),
       })
     }
 
@@ -87,6 +107,15 @@ export function createMultiChainServer(options: {
       return send(request, response, 200, { ok: true, networks: mounts.map((mount) => mount.network), degraded })
     }
 
+    if (merged && request.method === 'GET' && url.pathname.replace(/\/+$/, '') === '/v1/events') {
+      void streamAll(request, response, url).catch((error: unknown) => {
+        logger.error(`event stream failed: ${error instanceof Error ? error.message : String(error)}`)
+        if (!response.headersSent) send(request, response, 500, { error: 'internal' })
+        else response.end()
+      })
+      return
+    }
+
     if (request.method === 'OPTIONS') {
       applyCors(allowOrigin, request, response)
       response.writeHead(204, { 'access-control-allow-methods': 'GET, POST, OPTIONS' })
@@ -101,11 +130,101 @@ export function createMultiChainServer(options: {
     })
   }
 
+  /**
+   * Every chain's events on one stream.
+   *
+   * One per chain would cost a browser one of the six HTTP/1.1 connections it allows a host, so a page
+   * following six chains had none left for anything else. `owner` applies on every chain; a `drop` is
+   * `<chainId>:<address>`, since one address can be a drop on several. Events carry their `chainId`.
+   *
+   * The same protocol as a chain's own stream, with positions per chain: an `id:` is every chain's last
+   * sequence number (`100:42,8453:7`), which `Last-Event-ID` hands back to resume each chain where it
+   * stopped. `hello` carries every chain's snapshot, and a `gap` names the chain it is about.
+   */
+  async function streamAll(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+    const owners = url.searchParams.getAll('owner').map((owner) => owner.toLowerCase())
+    const drops = url.searchParams.getAll('drop').map((drop) => drop.toLowerCase())
+    if (owners.length === 0 && drops.length === 0) {
+      return send(request, response, 400, { error: 'invalid-request', message: 'at least one `drop` or `owner` is required' })
+    }
+    const badDrop = drops.find((drop) => !SCOPED_DROP.test(drop))
+    if (badDrop) {
+      return send(request, response, 400, { error: 'invalid-request', message: `not <chainId>:<address>: ${badDrop}` })
+    }
+    const scoped = drops.map((drop) => {
+      const [chainId, address] = drop.split(':')
+      return { chainId: Number(chainId), address: address as Address }
+    })
+    const badOwner = owners.find((owner) => !ADDRESS.test(owner))
+    if (badOwner) return send(request, response, 400, { error: 'invalid-request', message: `not an address: ${badOwner}` })
+
+    // Only the chains something was asked of. A drop on a chain this process does not keep is ignored.
+    const chains = mounts.flatMap(({ chainId, stream }) => {
+      const filter = {
+        drops: scoped.filter((drop) => drop.chainId === chainId).map((drop) => drop.address),
+        owners: owners as Address[],
+      }
+      return stream && (filter.drops.length > 0 || filter.owners.length > 0) ? [{ chainId, stream, filter }] : []
+    })
+
+    applyCors(allowOrigin, request, response)
+    response.writeHead(200, SSE_HEADERS)
+    response.write(retryAfter(3000))
+
+    const snapshots = (await Promise.all(chains.map(({ stream, filter }) => stream.snapshot(filter)))).flat()
+
+    // Nothing awaits from here to the subscriptions, so no event can land between replay and live.
+    const resume = parsePositions(request.headers['last-event-id'])
+    const position = new Map(chains.map(({ chainId, stream }) => [chainId, resume.get(chainId) ?? stream.events.head()]))
+    const id = () => [...position].map(([chainId, seq]) => `${chainId}:${seq}`).join(',')
+    const writer = (chainId: number) => (event: KeeperEvent) => {
+      position.set(chainId, event.seq)
+      response.write(frame({ id: id(), name: event.type, data: event }))
+    }
+
+    const heads = Object.fromEntries(chains.map(({ chainId, stream }) => [chainId, stream.events.head()]))
+    response.write(frame({ id: id(), name: 'hello', data: { heads, drops: snapshots } }))
+
+    for (const { chainId, stream, filter } of chains) {
+      const from = resume.get(chainId)
+      if (from === undefined) continue
+      const missed = stream.events.since(from)
+      if (missed === undefined) {
+        position.set(chainId, stream.events.head())
+        response.write(frame({ id: id(), name: 'gap', data: { chainId, head: stream.events.head() } }))
+      } else {
+        missed.filter((event) => matches(filter, event)).forEach(writer(chainId))
+      }
+    }
+
+    const unsubscribes = chains.map(({ chainId, stream, filter }) => stream.events.subscribe(filter, writer(chainId)))
+    const timer = setInterval(() => response.write(keepalive()), keepaliveMs)
+    timer.unref?.()
+
+    const close = () => {
+      clearInterval(timer)
+      for (const unsubscribe of unsubscribes) unsubscribe()
+    }
+    request.on('close', close)
+    response.on('error', close)
+  }
+
   function send(request: IncomingMessage, response: ServerResponse, status: number, body: unknown): void {
     applyCors(allowOrigin, request, response)
     response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
     response.end(JSON.stringify(body))
   }
+}
+
+/** `Last-Event-ID` of the merged stream: `<chainId>:<seq>` pairs. Anything malformed is not resumed. */
+export function parsePositions(header: string | string[] | undefined): Map<number, number> {
+  const positions = new Map<number, number>()
+  for (const part of (typeof header === 'string' ? header : '').split(',')) {
+    if (!/^\d+:\d+$/.test(part)) continue
+    const [chainId, seq] = part.split(':').map(Number)
+    positions.set(chainId!, seq!)
+  }
+  return positions
 }
 
 /**
