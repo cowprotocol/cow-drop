@@ -6,6 +6,7 @@ import {IConditionalOrderHandler} from "src/interfaces/IConditionalOrderHandler.
 import {IComposableCowLike} from "src/interfaces/IDropExternal.sol";
 import {Orders} from "src/lib/Orders.sol";
 import {HookPaymentSteps} from "src/steps/HookPaymentSteps.sol";
+import {HookWrapSteps} from "src/steps/HookWrapSteps.sol";
 import {PaymentSteps} from "src/steps/PaymentSteps.sol";
 
 import {Call} from "cow-shed/ICOWAuthHook.sol";
@@ -13,7 +14,7 @@ import {IConditionalOrder} from "cow-shed/IConditionalOrder.sol";
 import {LibCowOrder} from "cow-shed/LibCowOrder.sol";
 import {IERC20} from "openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 
-import {MockERC20, SameTransaction} from "../mocks/Mocks.sol";
+import {MockERC20, MockEthFlow, MockWrappedERC20, SameTransaction} from "../mocks/Mocks.sol";
 import {ConditionalOrderParamsMirror, StepsBase} from "../steps/StepsBase.sol";
 
 contract ConvertHandlerTest is StepsBase {
@@ -28,6 +29,8 @@ contract ConvertHandlerTest is StepsBase {
     bytes32 internal constant HOOK_FREE_APP_DATA = keccak256("hook-free");
 
     bool internal strict;
+    /// @dev Whether the recipe wraps a native arrival first, as `convertViaHook` with `native` does.
+    bool internal native;
     /// @dev The recipe's pricer. Zero in the tests of a drop anyone may price.
     address internal pricer;
     uint256 internal pricerKey;
@@ -35,13 +38,15 @@ contract ConvertHandlerTest is StepsBase {
 
     ConvertHandler internal handler;
     HookPaymentSteps internal hookPayments;
+    HookWrapSteps internal wraps;
     MockERC20 internal otherToken;
     SameTransaction internal sameTx;
 
-    function setUp() public override {
+    function setUp() public virtual override {
         super.setUp();
         handler = new ConvertHandler(executor);
         hookPayments = new HookPaymentSteps(VAULT_RELAYER, payments);
+        wraps = new HookWrapSteps(payments);
         otherToken = new MockERC20();
         sameTx = new SameTransaction();
         (pricer, pricerKey) = makeAddrAndKey("pricer");
@@ -77,14 +82,16 @@ contract ConvertHandlerTest is StepsBase {
             handler: IConditionalOrder(address(handler)), salt: bytes32(0), staticInput: abi.encode(_data())
         });
 
-        Call[] memory calls = new Call[](2);
-        calls[0] = _step(
+        uint256 first = native ? 1 : 0;
+        Call[] memory calls = new Call[](first + 2);
+        if (native) calls[0] = _step(address(wraps), abi.encodeCall(HookWrapSteps.wrapNativeIfSold, ()));
+        calls[first] = _step(
             address(hookPayments),
             abi.encodeCall(
                 HookPaymentSteps.approvePayment, (address(buyToken), recipient, strict ? address(handler) : address(0))
             )
         );
-        calls[1] = Call({
+        calls[first + 1] = Call({
             target: address(composableCow),
             value: 0,
             callData: abi.encodeCall(IComposableCowLike.create, (params, true)),
@@ -410,5 +417,89 @@ contract ConvertHandlerTest is StepsBase {
 
     function _copy(LibCowOrder.Data memory order) internal pure returns (LibCowOrder.Data memory) {
         return abi.decode(abi.encode(order), (LibCowOrder.Data));
+    }
+}
+
+/// @notice Native arrivals, wrapped by the hook ahead of the approval. The order sells the wrapper at the
+///         wrapped and native balances together, which only exist once the hook has run.
+contract ConvertHandlerNativeTest is ConvertHandlerTest {
+    /// @dev CoW's ETH Flow, at the address `HookWrapSteps` hardcodes. Mocked here, real on every chain.
+    address internal constant ETH_FLOW = 0xbA3cB449bD2B4ADddBc894D8697F5170800EAdeC;
+
+    MockWrappedERC20 internal weth;
+
+    function setUp() public override {
+        super.setUp();
+        native = true;
+        weth = new MockWrappedERC20();
+        vm.etch(ETH_FLOW, address(new MockEthFlow(address(weth))).code);
+    }
+
+    /// @dev A drop holding `nativeAmount` and `wrappedAmount`, and the order selling both as the wrapper.
+    function _arrivedNative(uint256 nativeAmount, uint256 wrappedAmount)
+        internal
+        returns (address drop, bytes memory recipe, LibCowOrder.Data memory order)
+    {
+        recipe = _recipe();
+        drop = executor.dropOf(owner, recipe);
+        vm.deal(drop, nativeAmount);
+        weth.mint(drop, wrappedAmount);
+        order = _order(address(weth), _appData(owner, recipe, address(weth)));
+        order.sellAmount = nativeAmount + wrappedAmount;
+    }
+
+    function test_native_isWrappedByTheHookAndTheOrderVerifies() external {
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrivedNative(ARRIVED, 0);
+
+        _verifyPriced(drop, recipe, order);
+
+        assertEq(drop.balance, 0, "native should have been wrapped");
+        assertEq(weth.balanceOf(drop), ARRIVED, "the drop should hold the wrapped balance");
+        assertEq(weth.allowance(drop, VAULT_RELAYER), type(uint256).max, "relayer not approved");
+    }
+
+    function test_native_isAddedToAWrappedBalanceAlreadyHeld() external {
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrivedNative(1000e18, 234.5e18);
+        _verifyPriced(drop, recipe, order);
+        assertEq(weth.balanceOf(drop), ARRIVED);
+    }
+
+    /// @dev Selling something else must not quietly convert a native balance nobody asked about.
+    function test_native_isLeftAloneWhenAnotherTokenIsSold() external {
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrived(otherToken);
+        vm.deal(drop, 3e18);
+
+        _verifyPriced(drop, recipe, order);
+
+        assertEq(drop.balance, 3e18, "native should be untouched by an unrelated sale");
+        assertEq(weth.balanceOf(drop), 0, "nothing should have been wrapped");
+    }
+
+    /// @dev No native, no lookup: a token arrival must not depend on ETH Flow existing.
+    function test_native_aTokenArrivalNeedsNoEthFlow() external {
+        vm.etch(ETH_FLOW, "");
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrived(otherToken);
+        _verifyPriced(drop, recipe, order);
+    }
+
+    /// @dev The order must cover what the hook wraps: one sized to the wrapped balance alone is not
+    ///      the whole balance once the native is in.
+    function test_native_rejectsAnOrderThatLeavesTheNativeOut() external {
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrivedNative(1000e18, 234.5e18);
+        order.sellAmount = 234.5e18;
+        bytes memory input = _priced(drop, recipe, order);
+
+        vm.expectRevert();
+        _verify(drop, order, input, recipe);
+    }
+
+    /// @dev A recipe without the step, as gasless converts were built before it, leaves native alone.
+    function test_native_withoutTheStepIsNotSold() external {
+        native = false;
+        (address drop, bytes memory recipe, LibCowOrder.Data memory order) = _arrivedNative(ARRIVED, 0);
+        bytes memory input = _priced(drop, recipe, order);
+
+        vm.expectRevert();
+        _verify(drop, order, input, recipe);
     }
 }

@@ -42,11 +42,12 @@ generate` pick the new directory up — it reads every `gen*/` and emits them al
 | `StopLossSteps` | `0xAD50014B6aE6050D8D640bF4EccbBb54dc2Df61C` | live | same |
 | `TwapSteps` | `0xA03808Aa21Ea0874BeBC57Eb08806b7EAa4BbdC5` | live | same |
 | `PaymentSteps` | `0x8BA52FAcbeFCC97CB93ccfCB53e3f2204543EEe8` | live | new |
-| `SellBalanceHandler` | `0x61CBDa9a385a57fb684C5789A9276Eefc2CFcC3D` | live, except on Base | new |
-| `PaymentHandler` | `0x7f14b1C0473771c234Ba07dC68b8c6C74912540E` | live, except on Base | new |
-| `ConvertHandler` | `0xd14835Ce11c59a38F26FF377a46Fd2142FF3D774` | live on Gnosis | new |
-| `HookPaymentSteps` | `0x640F2f235610FfE0832eD65524AbA1768496f457` | live, except on Base | new |
-| `BridgeSteps` | `0x045ffB474f1F596189CADA6aBdd4a7B62579A4B0` | live, except on Base | new |
+| `SellBalanceHandler` | `0x61CBDa9a385a57fb684C5789A9276Eefc2CFcC3D` | live | new |
+| `PaymentHandler` | `0x7f14b1C0473771c234Ba07dC68b8c6C74912540E` | live | new |
+| `ConvertHandler` | `0xd14835Ce11c59a38F26FF377a46Fd2142FF3D774` | live | new |
+| `HookPaymentSteps` | `0x640F2f235610FfE0832eD65524AbA1768496f457` | live | new |
+| `HookWrapSteps` | `0xfedc89C5Dc31c20BF3663923DF7345e834CF6873` | live, except BNB Chain | new |
+| `BridgeSteps` | `0x045ffB474f1F596189CADA6aBdd4a7B62579A4B0` | live | new |
 | `CowOrderPoster` | `0xeaCcAf23D2446208633c122dcC6a6Ab9fD62BA38` | live | **moved** |
 | `DropBungeeReceiver` | `0xbF4B4b7Ab60A2435177753ae32E2619627DC7e3C` | live | new |
 | `DropExecutor` | `0xB61071638BE341F8959492838899907FDA1dA817` | live | same |

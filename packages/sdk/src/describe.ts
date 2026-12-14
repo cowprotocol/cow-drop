@@ -10,6 +10,7 @@ import {
   CONVERT_STEPS_ABI,
   COOLDOWN_STEPS_ABI,
   HOOK_PAYMENT_STEPS_ABI,
+  HOOK_WRAP_STEPS_ABI,
   PAYMENT_STEPS_ABI,
   PRESIGN_STEPS_ABI,
   TOKEN_STEPS_ABI,
@@ -34,6 +35,7 @@ export type StepContractName =
   | 'CooldownSteps'
   | 'BridgeSteps'
   | 'HookPaymentSteps'
+  | 'HookWrapSteps'
   /** Not a step contract: named only for a plain `create` registering this generation's handler. */
   | 'ComposableCoW'
   /** Not a step contract either: named for the plain `markRan` call that ends a strict recipe. */
@@ -86,6 +88,7 @@ const STEP_ABIS: Readonly<Record<StepContractName, Abi>> = {
   CooldownSteps: COOLDOWN_STEPS_ABI as unknown as Abi,
   BridgeSteps: BRIDGE_STEPS_ABI as unknown as Abi,
   HookPaymentSteps: HOOK_PAYMENT_STEPS_ABI as unknown as Abi,
+  HookWrapSteps: HOOK_WRAP_STEPS_ABI as unknown as Abi,
   ComposableCoW: COMPOSABLE_COW_CREATE_ABI as unknown as Abi,
   SellBalanceHandler: MARK_RAN_ABI as unknown as Abi,
 }
@@ -140,6 +143,7 @@ export function describeRecipe(setupData: Hex, deployment: DropDeployment): Desc
     ...(deployment.hookPaymentSteps
       ? [[deployment.hookPaymentSteps.toLowerCase(), 'HookPaymentSteps'] as const]
       : []),
+    ...(deployment.hookWrapSteps ? [[deployment.hookWrapSteps.toLowerCase(), 'HookWrapSteps'] as const] : []),
     ...(deployment.sellBalanceHandler
       ? [[deployment.sellBalanceHandler.toLowerCase(), 'SellBalanceHandler'] as const]
       : []),

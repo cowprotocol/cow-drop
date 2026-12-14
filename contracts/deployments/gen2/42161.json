@@ -12,6 +12,7 @@
   "generation": 2,
   "guardSteps": "0x29a56c6C6019ab6a1A19B8a09Cce33CfC2900ed7",
   "hookPaymentSteps": "0x640F2f235610FfE0832eD65524AbA1768496f457",
+  "hookWrapSteps": "0xfedc89C5Dc31c20BF3663923DF7345e834CF6873",
   "paymentHandler": "0x7f14b1C0473771c234Ba07dC68b8c6C74912540E",
   "paymentSteps": "0x8BA52FAcbeFCC97CB93ccfCB53e3f2204543EEe8",
   "presignSteps": "0xd00cae373DE3a738D13ab7E1203a8d4662D4f1e0",

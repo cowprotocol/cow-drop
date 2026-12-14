@@ -783,7 +783,8 @@ function toForm(recipe: DropRecipeJson, tokens: TokenInfo[]): FormState | null {
   const trade = rest[0]!
 
   if (trade.type === 'convert' || trade.type === 'convertViaHook') {
-    if (base.wrapNative || balanceGuard) return null
+    // A gasless convert saved before it took native: the form would rebuild it with native, at another address.
+    if (base.wrapNative || balanceGuard || (trade.type === 'convertViaHook' && !trade.native)) return null
     base.recipeKind = 'convert'
     base.hookActivated = trade.type === 'convertViaHook'
     base.buyToken = trade.buyToken
@@ -2173,7 +2174,7 @@ export function RecipesTab({
                 {form.recipeKind === 'convert' && (
                   <span>
                     For a convert, the pricer signs each order&rsquo;s minimum, so the keeper has to be
-                    the pricer. Tokens convert; the chain&rsquo;s own currency does not.
+                    the pricer. The chain&rsquo;s own currency converts too: the hook wraps it.
                   </span>
                 )}
               </Tooltip>

@@ -42,7 +42,7 @@ import {
 } from './hookOrder.js'
 import { cowDomainSeparator, orderUidFor } from './orderUid.js'
 import { COW_DROP_APP_DATA, COW_DROP_APP_DATA_DOCUMENT } from './appData.js'
-import { compileRecipe } from './recipe.js'
+import { compileRecipe, type DropStepJson } from './recipe.js'
 import { convertIntoDrop, convertOnArrival, paymentRequest, swapOnArrival } from './templates.js'
 import { buildActivatePaymentTx, buildActivateTx } from './tx.js'
 import { dropActivationHook } from './dropActivation.js'
@@ -543,9 +543,11 @@ describe('convertViaHook', () => {
 
   const offchainInputOf = (signature: Hex) => decodeHookSignature(signature).offchainInput
 
-  it('compiles to the payment approval step and a registration of the convert handler', () => {
-    const [approve, register] = compiled.recipe.calls
-    expect(compiled.recipe.calls).toHaveLength(2)
+  it('compiles to the native wrap, the payment approval and a registration of the convert handler', () => {
+    const [wrap, approve, register] = compiled.recipe.calls
+    expect(compiled.recipe.calls).toHaveLength(3)
+    expect(wrap!.target).toBe(deployment.hookWrapSteps)
+    expect(wrap!.isDelegateCall).toBe(true)
     expect(approve!.target).toBe(deployment.hookPaymentSteps)
     expect(approve!.isDelegateCall).toBe(true)
     expect(register!.target).toBe(deployment.composableCow)
@@ -557,8 +559,21 @@ describe('convertViaHook', () => {
 
   it('reads as a recipe with nothing to warn about', () => {
     const described = describeRecipe(setupData, deployment)
-    expect(described.steps.map((step) => step.known?.contract)).toEqual(['HookPaymentSteps', 'ComposableCoW'])
+    expect(described.steps.map((step) => step.known?.contract)).toEqual([
+      'HookWrapSteps',
+      'HookPaymentSteps',
+      'ComposableCoW',
+    ])
     expect(hasWarnings(described)).toBe(false)
+  })
+
+  it('keeps the address of a recipe saved before it took native', () => {
+    const recipe = convertOnArrival({ chainId: 100, owner: OWNER, buyToken: COW, activation: 'hook' })
+    const { native: _, ...before } = recipe.steps[0] as Extract<DropStepJson, { type: 'convertViaHook' }>
+    const older = compileRecipe({ ...recipe, steps: [before] })
+
+    expect(older.recipe.calls.map((call) => call.target)).toEqual([deployment.hookPaymentSteps, deployment.composableCow])
+    expect(older.address).not.toBe(compileRecipe(recipe).address)
   })
 
   it('builds an order at the minimum it is given, signed by the pricer, with a hook naming the token', async () => {

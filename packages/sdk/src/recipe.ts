@@ -124,6 +124,8 @@ export type DropStepJson =
       /** The appData of an order posted with no hook. Unused when strict. */
       appData?: Hex
       orderSalt?: Hex
+      /** Take the chain's own currency too, wrapped by the hook. Changes the address. */
+      native?: boolean
     }
   | {
       type: 'payment'
@@ -499,6 +501,7 @@ function compileStep(step: DropStepJson, deployment: DropDeployment, owner: Addr
         strict: step.strict,
         appData: step.appData,
         orderSalt: step.orderSalt,
+        native: step.native,
       })
     case 'payment':
       return steps.payment(deployment, {

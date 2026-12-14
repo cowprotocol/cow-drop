@@ -1,15 +1,14 @@
 import type { DropRecipeJson } from '@cowprotocol/cow-drop-sdk'
+import type { ReactNode } from 'react'
 
+import { chainLabel, explorerAddressUrl } from '../lib/chain.js'
 import { isResumable, keeperLabel, keeperTooltip, type MergedDrop } from '../lib/dropList.js'
-import { routeHash } from '../lib/route.js'
-import { ChainTag } from './ChainTag.js'
+import { ForgetConfirm, ShareLink } from './DropActions.js'
+import { AddressLine, CardFrame, DropCard } from './DropCard.js'
 
 /**
- * One drop in a list.
- *
- * Split out of the old saved-drops panel so the builder and the Drops tab render the *same* rows. The
- * Forget confirmation below is the most safety-critical copy in the app; it is deliberately identical
- * in both places, which is only guaranteed by there being one copy of it.
+ * One drop in the Drops tab: the same card as everywhere else, with this list's actions and the
+ * keeper's view of it.
  */
 export function DropRow({
   drop,
@@ -21,6 +20,9 @@ export function DropRow({
   onForget,
   onForgetRequest,
   onForgetCancel,
+  recovering = false,
+  canRecover = false,
+  onRecover,
 }: {
   drop: MergedDrop
   currentAddress: string | null
@@ -33,99 +35,177 @@ export function DropRow({
   onForget: (drop: MergedDrop) => void
   onForgetRequest: (key: string) => void
   onForgetCancel: () => void
+  /** A recovery is waiting on the wallet. One at a time, so every Recover button waits with it. */
+  recovering?: boolean
+  /** A wallet is connected to sign the request. */
+  canRecover?: boolean
+  onRecover?: (drop: MergedDrop) => void
 }) {
+  const showing = drop.address.toLowerCase() === currentAddress?.toLowerCase()
+  const meta = (
+    <span className="drop-row-meta">
+      <KeeperTag drop={drop} />
+      <span>
+        <time dateTime={new Date(drop.at).toISOString()}>{atLabel(drop.at)}</time>
+        {showing ? ' · showing now' : ''}
+      </span>
+    </span>
+  )
+
   /*
    * No recipe, so no controls. Loading, activating and rescuing all need the exact `setupData` bytes,
    * and only their hash is on-chain — so the absence of a button here is not a UI gap, it is the truth
    * about what this browser can do with this row.
    */
-  const readOnly = drop.saved === undefined
+  if (!drop.saved) {
+    return (
+      <li>
+        <KeeperOnlyCard
+          drop={drop}
+          meta={meta}
+          actions={
+            onRecover ? (
+              <button
+                type="button"
+                onClick={() => onRecover(drop)}
+                disabled={recovering || !canRecover}
+                title={canRecover ? undefined : 'Connect the owner wallet to sign for it'}
+              >
+                {recovering ? 'Waiting for your signature…' : 'Recover recipe'}
+              </button>
+            ) : null
+          }
+        />
+      </li>
+    )
+  }
 
+  const recipe = drop.saved.recipe
   return (
     <li>
-      <div className="saved-main">
-        <strong>{drop.label}</strong>
-        <code>{drop.address}</code>
-        <span className="saved-meta">
-          {/* The chain, and the way out to this drop on its explorer — the same tag every list uses. */}
-          <ChainTag chainId={drop.chainId} address={drop.address} />
-          {' · '}
-          <time dateTime={new Date(drop.at).toISOString()}>{atLabel(drop.at)}</time>
-          {drop.address.toLowerCase() === currentAddress?.toLowerCase() ? ' · showing now' : ''}
-        </span>
-        {/*
-         * `title` rather than a custom popover: the tag is a label, not a control, and the sentence
-         * behind it is a nicety — a hand-rolled tooltip here would have to solve focus, dismissal and
-         * touch for something nobody has to read. `aria-label` carries the same sentence, since the tag
-         * text alone is the abbreviation.
-         */}
-        <span
-          className={`keeper-tag ${tagClass(drop)}`}
-          title={keeperTooltip(drop.keeperState, drop.keeper?.retiredReason)}
-          aria-label={keeperTooltip(drop.keeperState, drop.keeper?.retiredReason)}
-        >
-          {keeperLabel(drop.keeperState, drop.keeper?.retiredReason)}
-        </span>
-        {/* Whose it is, so it is obvious why a row is in the other-accounts group. */}
-        {readOnly && drop.owner ? <span className="saved-meta">owner {drop.owner}</span> : null}
-      </div>
-
-      {readOnly ? null : (
-        <div className="saved-actions">
-          <button onClick={() => onLoad(drop.saved!.recipe)}>Load</button>
-          {drop.canSend ? (
-            <button onClick={() => onSend(drop)} disabled={sending}>
-              {sending ? 'Sending…' : sendLabel(drop)}
+      <DropCard
+        drop={{ address: drop.address, recipe, savedAt: drop.saved.savedAt }}
+        meta={meta}
+        actions={
+          <>
+            <button type="button" onClick={() => onLoad(recipe)}>
+              Load
             </button>
-          ) : null}
-          {/*
-            Straight to the card, without loading the drop first. Sharing one of these is a thing you
-            do *to* a row — asking someone to pay it — and routing that through Load meant replacing
-            whatever was on the bench to send an address you already had.
+            {drop.canSend ? (
+              <button type="button" onClick={() => onSend(drop)} disabled={sending}>
+                {sending ? 'Sending…' : sendLabel(drop)}
+              </button>
+            ) : null}
+            {/* Straight to the card, without replacing whatever is on the bench to send an address you have. */}
+            <ShareLink recipe={recipe} />
+            <button
+              type="button"
+              onClick={() => onForgetRequest(drop.key)}
+              disabled={pendingForget}
+              aria-expanded={pendingForget}
+            >
+              Forget
+            </button>
+          </>
+        }
+      >
+        {pendingForget ? (
+          <ForgetConfirm
+            label={drop.label}
+            keeperKeeps={Boolean(drop.saved.keeper || drop.keeper)}
+            onCancel={onForgetCancel}
+            onConfirm={() => onForget(drop)}
+          />
+        ) : null}
+      </DropCard>
+    </li>
+  )
+}
 
-            A new tab, so the list you were working through stays where it is.
-          */}
-          <a
-            className="button"
-            href={routeHash({ tab: 'share', recipe: drop.saved!.recipe })}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Share ↗
-          </a>
-          <button onClick={() => onForgetRequest(drop.key)} disabled={pendingForget} aria-expanded={pendingForget}>
-            Forget
-          </button>
+/**
+ * `title` rather than a custom popover: the tag is a label, not a control. `aria-label` carries the
+ * same sentence, since the tag text alone is the abbreviation.
+ */
+function KeeperTag({ drop }: { drop: MergedDrop }) {
+  const tooltip = keeperTooltip(drop.keeperState, drop.keeper?.retiredReason)
+  return (
+    <span className={`keeper-tag ${tagClass(drop)}`} title={tooltip} aria-label={tooltip}>
+      {keeperLabel(drop.keeperState, drop.keeper?.retiredReason)}
+    </span>
+  )
+}
+
+/** A drop only the keeper knows: what it reports, and why there is nothing to do with it here. */
+function KeeperOnlyCard({ drop, meta, actions }: { drop: MergedDrop; meta: ReactNode; actions: ReactNode }) {
+  const keeper = drop.keeper
+  const explorer = explorerAddressUrl(drop.chainId, drop.address)
+  return (
+    <CardFrame
+      label={drop.label}
+      meta={meta}
+      actions={actions}
+      summary={
+        <>
+          <span className="drop-card-title">
+            <span className="drop-kind">No recipe</span>
+            <strong>{drop.label}</strong>
+          </span>
+          <AddressLine chainId={drop.chainId} address={drop.address} />
+          {keeper && (
+            <span className="drop-card-does">
+              {keeper.watching ? 'Watched' : 'Not watched'} · {keeper.everFunded ? 'funded' : 'never funded'} ·{' '}
+              {keeper.activations.length} {keeper.activations.length === 1 ? 'activation' : 'activations'}
+            </span>
+          )}
+        </>
+      }
+      details={() => (
+        <div className="drop-details">
+          <dl className="facts">
+            <dt>Network</dt>
+            <dd>{chainLabel(drop.chainId)}</dd>
+            <dt>Address</dt>
+            <dd>
+              {explorer ? (
+                <a href={explorer} target="_blank" rel="noreferrer">
+                  <code>{drop.address}</code> ↗
+                </a>
+              ) : (
+                <code>{drop.address}</code>
+              )}
+            </dd>
+            {drop.owner && (
+              <>
+                <dt>Owner</dt>
+                <dd>
+                  <code>{drop.owner}</code>
+                </dd>
+              </>
+            )}
+            {keeper && (
+              <>
+                <dt>Registered</dt>
+                <dd>{new Date(keeper.registeredAt).toLocaleString()}</dd>
+                <dt>Keeper status</dt>
+                <dd>
+                  {keeper.status}
+                  {keeper.retiredReason ? `: ${keeper.retiredReason}` : ''}
+                  {keeper.blockedReason ? ` (${keeper.blockedReason})` : ''}
+                </dd>
+                <dt>Funded</dt>
+                <dd>{keeper.everFunded ? 'Yes, at least once' : 'Not yet'}</dd>
+                <dt>Activations</dt>
+                <dd>{keeper.activations.length}</dd>
+              </>
+            )}
+          </dl>
+          <p className="hint">
+            Loading, activating and rescuing it all need its recipe, which only the keeper has.{' '}
+            <strong>Recover recipe</strong> asks your wallet to sign, then brings back this one.
+          </p>
         </div>
       )}
-
-      {pendingForget ? (
-        <div className="saved-confirm warn-box" role="alertdialog" aria-label={`Forget ${drop.label}?`}>
-          <p>
-            <strong>This can cost you the drop.</strong> Forgetting only deletes the recipe from this
-            browser — nothing on-chain changes and any funds stay where they are. But the recipe is what
-            activates the drop and the only record of its address here, so unless you kept the
-            downloaded <code>.drop.json</code>, whatever the drop holds now or receives later is out of
-            reach for good.
-          </p>
-          {drop.saved?.keeper || drop.keeper ? (
-            <p>
-              The keeper also keeps this drop, and telling it to stop needs the recipe you are about to
-              delete.
-            </p>
-          ) : null}
-          <div className="saved-actions">
-            {/* Cancel first and focused: the safe choice is where a second click already is. */}
-            <button autoFocus onClick={onForgetCancel}>
-              Cancel
-            </button>
-            <button className="danger" onClick={() => onForget(drop)}>
-              Forget anyway
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </li>
+    />
   )
 }
 
@@ -149,6 +229,7 @@ function tagClass(drop: MergedDrop): string {
     case 'none':
       return 'warn'
     case 'unreachable':
+    case 'checking':
       return 'unknown'
     case 'held':
       // Paused by you is a door still open; retired for a terminal reason, no re-registering helps.

@@ -37,4 +37,5 @@ export {
   PAYMENT_HANDLER_ABI,
   CONVERT_HANDLER_ABI,
   HOOK_PAYMENT_STEPS_ABI,
+  HOOK_WRAP_STEPS_ABI,
 } from './generated/artifacts.js'

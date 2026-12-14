@@ -49,6 +49,7 @@ export const GENERATIONS: Record<number, DropAddresses> = {
     paymentHandler: '0x7f14b1C0473771c234Ba07dC68b8c6C74912540E',
     hookPaymentSteps: '0x640F2f235610FfE0832eD65524AbA1768496f457',
     convertHandler: '0xd14835Ce11c59a38F26FF377a46Fd2142FF3D774',
+    hookWrapSteps: '0xfedc89C5Dc31c20BF3663923DF7345e834CF6873',
   },
 }
 

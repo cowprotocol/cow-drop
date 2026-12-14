@@ -34,6 +34,8 @@ export type KeeperState =
   | 'unreachable'
   /** Sent, but no keeper this page is configured with serves the drop's chain. */
   | 'no-keeper'
+  /** Sent, and the keepers have not answered yet. */
+  | 'checking'
   /** The keeper has it and this browser does not, so nothing here can act on it. */
   | 'keeper-only'
   /** Sent, but nothing could be confirmed — the listing was filtered by an owner this row is not. */
@@ -68,6 +70,8 @@ export interface MergeInput {
   failedChains: number[]
   /** A keeper whose chains are unknown did not answer, so any chain without an answer may be one of its. */
   unknownFailed: boolean
+  /** No keeper has answered yet: a chain without an answer may still get one. */
+  pending?: boolean
   account: Address | null
 }
 
@@ -90,7 +94,7 @@ function lower(address: string): Address {
 }
 
 export function mergeDrops(input: MergeInput): MergedGroups {
-  const { local, remotes, failedChains, unknownFailed, account } = input
+  const { local, remotes, failedChains, unknownFailed, pending = false, account } = input
   const owner = account ? lower(account) : null
   const answered = new Set(remotes.map((remote) => remote.chainId))
   const failed = new Set(failedChains)
@@ -115,6 +119,7 @@ export function mergeDrops(input: MergeInput): MergedGroups {
       owner,
       answered: answered.has(chainId),
       failed: failed.has(chainId) || (unknownFailed && !answered.has(chainId)),
+      pending,
     })
 
     merged.push({
@@ -163,6 +168,7 @@ function stateOf(row: {
   answered: boolean
   /** The keeper for the drop's chain, or one that may be it, did not answer. */
   failed: boolean
+  pending: boolean
 }): KeeperState {
   if (row.origin === 'keeper') return 'keeper-only'
   // The keeper's answer before this browser's note of having sent it: a drop handed over from another
@@ -175,7 +181,7 @@ function stateOf(row: {
    * innocent reasons: each keeper's store is chain-scoped, so only an answer for the drop's own chain
    * says anything about it.
    */
-  if (!row.answered) return row.failed ? 'unreachable' : 'no-keeper'
+  if (!row.answered) return row.failed ? 'unreachable' : row.pending ? 'checking' : 'no-keeper'
   /*
    * The listing was filtered by one owner, so it says nothing about a row belonging to another. Reading
    * that silence as `missing` would invent the alarm out of nothing.
@@ -228,6 +234,7 @@ export function keeperLabel(state: KeeperState, retiredReason?: string): string 
   if (state === 'missing') return 'sent, keeper has no record'
   if (state === 'unreachable') return 'sent, keeper unreachable'
   if (state === 'no-keeper') return 'no keeper for this chain'
+  if (state === 'checking') return 'checking keeper…'
   if (state === 'keeper-only') return 'keeper only — no recipe here'
   if (state === 'unchecked') return 'sent, not checked'
   return 'local only'
@@ -260,6 +267,7 @@ const TOOLTIPS: Record<KeeperState, string> = {
     'This browser sent this drop to a keeper, but none of the keepers this page is configured with ' +
     'serves its chain, so its status could not be checked. The keeper it was sent to may still be ' +
     'watching it.',
+  checking: 'Asking the keeper for this drop’s chain whether it is watching it.',
   'keeper-only':
     'A keeper has this drop and this browser does not hold its recipe. Only the hash of the recipe is ' +
     'on-chain, so nothing here can load, activate or rescue it.',

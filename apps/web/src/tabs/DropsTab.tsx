@@ -15,7 +15,7 @@ import {
 import { Section } from '../components/Section.js'
 import { Tooltip } from '../components/Tooltip.js'
 import { RETRY_MS, useDropList } from '../components/DropList.js'
-import { isUserRejection, signTypedDataWith } from '../lib/chain.js'
+import { chainLabel, isUserRejection, signTypedDataWith } from '../lib/chain.js'
 import type { MergedDrop } from '../lib/dropList.js'
 import { exportKeeperRecipes, keeperUrl, registerWithKeeper } from '../lib/keeper.js'
 import { markSentToKeeper, saveDrop } from '../lib/storage.js'
@@ -120,37 +120,37 @@ export function DropsTab({
   }
 
   /**
-   * One signature per chain for all its rows: a prompt per drop teaches people to click through
-   * prompts. Each chain's keeper binds the signature to its own chain, so one cannot cover two.
+   * Every keeper-only drop, or just `only`. One signature covers every chain a keeper runs from the
+   * same payer, so the wallet is not switched and the prompt comes once.
    */
-  const recover = async () => {
+  const recover = async (only?: MergedDrop) => {
     if (!account) return
-    const chains = [...new Set(groups.keeperOnly.map((drop) => drop.chainId))]
+    const chains = only ? [only.chainId] : [...new Set(groups.keeperOnly.map((drop) => drop.chainId))]
     if (chains.length === 0) return
 
     setRecovering(true)
     setRecovered(null)
     setRecoverError(null)
-    let count = 0
     try {
-      for (const chainId of chains) {
-        const drops = await exportKeeperRecipes({
-          owner: account,
-          chainId,
-          sign: (typedData) => signTypedDataWith(chainId, account, typedData),
-        })
-        // `saveDrop` re-derives the address, so a recipe that does not hash to it never lands.
-        for (const drop of drops) saveDrop({ address: drop.address, recipe: drop.recipe })
-        count += drops.length
+      const { drops, failures } = await exportKeeperRecipes({
+        owner: account,
+        chainIds: chains,
+        drop: only?.address,
+        // The signature names no chain, so whichever the wallet is on signs it.
+        sign: (typedData) => signTypedDataWith(chains[0]!, account, typedData),
+      })
+      // `saveDrop` re-derives the address, so a recipe that does not hash to it never lands.
+      for (const drop of drops) saveDrop({ address: drop.address, recipe: drop.recipe })
+      setRecovered(drops.length)
+      if (drops.length > 0) reload()
+      if (failures.length > 0) {
+        setRecoverError(
+          `Nothing came back from ${failures
+            .map((failure) => `${chainLabel(failure.chainId)} (${failure.message})`)
+            .join(', ')}.`,
+        )
       }
-      setRecovered(count)
-      reload()
     } catch (cause) {
-      // What came back before the failure is kept.
-      if (count > 0) {
-        setRecovered(count)
-        reload()
-      }
       setRecoverError(
         isUserRejection(cause)
           ? 'Signature rejected — nothing was fetched.'
@@ -164,7 +164,7 @@ export function DropsTab({
   }
 
   const rows = (drops: MergedDrop[]) => (
-    <ul className="saved-list">
+    <ul className="drop-card-list drop-list">
       {drops.map((drop) => (
         <DropRow
           key={drop.key}
@@ -174,6 +174,9 @@ export function DropsTab({
           sending={sending.has(drop.key)}
           onLoad={onLoad}
           onSend={(target) => void send([target])}
+          recovering={recovering}
+          canRecover={account !== null}
+          onRecover={(target) => void recover(target)}
           onForget={(target) => {
             forget(target)
             setPendingForget(null)
@@ -202,15 +205,36 @@ export function DropsTab({
           </Tooltip>
         </p>
 
-        <div className="saved-actions">
-          <button onClick={reload} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
-          {unsent.length > 1 ? (
-            <button onClick={() => void send(unsent)} disabled={sending.size > 0}>
-              {sending.size > 0 ? 'Sending…' : `Send ${unsent.length} to keeper`}
+        <div className="drop-list-toolbar">
+          <div className="saved-actions">
+            <button onClick={reload} disabled={loading}>
+              {loading ? 'Refreshing…' : 'Refresh'}
             </button>
-          ) : null}
+            {unsent.length > 1 ? (
+              <button onClick={() => void send(unsent)} disabled={sending.size > 0}>
+                {sending.size > 0 ? 'Sending…' : `Send ${unsent.length} to keeper`}
+              </button>
+            ) : null}
+          </div>
+          {primary.length > 0 && (
+            <div className="list-filters">
+              <ChainFilterSelect
+                chainIds={primary.map((drop) => drop.chainId)}
+                value={chain}
+                onChange={setChain}
+                noun="drop"
+                total={primary.length}
+              />
+              <OwnerFilterSelect
+                owners={primary.map((drop) => drop.owner)}
+                value={owner}
+                onChange={setOwner}
+                noun="drop"
+                total={primary.length}
+                account={account}
+              />
+            </div>
+          )}
         </div>
 
         {total === 0 ? (
@@ -221,26 +245,6 @@ export function DropsTab({
         {hasKeeper && !account && total > 0 ? (
           <p className="hint">Connect a wallet to also see drops this keeper holds for your account.</p>
         ) : null}
-
-        {primary.length > 0 && (
-          <div className="list-filters">
-            <ChainFilterSelect
-              chainIds={primary.map((drop) => drop.chainId)}
-              value={chain}
-              onChange={setChain}
-              noun="drop"
-              total={primary.length}
-            />
-            <OwnerFilterSelect
-              owners={primary.map((drop) => drop.owner)}
-              value={owner}
-              onChange={setOwner}
-              noun="drop"
-              total={primary.length}
-              account={account}
-            />
-          </div>
-        )}
 
         {shown.length > 0 ? rows(shown) : null}
 
@@ -286,7 +290,7 @@ export function DropsTab({
             </Tooltip>
           </p>
 
-          <div className="saved-actions">
+          <div className="saved-actions drop-list-toolbar">
             <button type="button" onClick={() => void recover()} disabled={recovering || !account}>
               {recovering ? 'Waiting for your signature…' : 'Recover these recipes'}
             </button>

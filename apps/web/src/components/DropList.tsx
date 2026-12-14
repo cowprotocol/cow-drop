@@ -48,7 +48,8 @@ export const RETRY_MS = 15_000
 export function useDropList(account: Address | null, revision: number): DropListState {
   const [local, setLocal] = useState(() => listDrops())
   const [remote, setRemote] = useState<Remote>(NO_REMOTE)
-  const [loading, setLoading] = useState(false)
+  // Loading from the first render, so a drop never reads "no keeper" before anyone was asked.
+  const [loading, setLoading] = useState(() => account !== null && keeperUrl() !== null)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
@@ -66,6 +67,7 @@ export function useDropList(account: Address | null, revision: number): DropList
     // bulk dump it refuses.
     if (!account || keeperUrl() === null) {
       setRemote(NO_REMOTE)
+      setLoading(false)
       return
     }
 
@@ -105,7 +107,8 @@ export function useDropList(account: Address | null, revision: number): DropList
     }
   }, [account, revision, attempt])
 
-  const groups = mergeDrops({ local, ...remote, account })
+  // Before the first answer, a chain without one is not yet a chain without a keeper.
+  const groups = mergeDrops({ local, ...remote, pending: loading && remote === NO_REMOTE, account })
 
   const forget = useCallback((drop: MergedDrop) => {
     forgetDrop(drop.address, drop.chainId)

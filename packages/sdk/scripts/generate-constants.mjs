@@ -53,6 +53,7 @@ const sellBalance = artifact('SellBalanceHandler.sol/SellBalanceHandler.json')
 const paymentHandler = artifact('PaymentHandler.sol/PaymentHandler.json')
 const convertHandler = artifact('ConvertHandler.sol/ConvertHandler.json')
 const hookPayment = artifact('HookPaymentSteps.sol/HookPaymentSteps.json')
+const hookWrap = artifact('HookWrapSteps.sol/HookWrapSteps.json')
 
 const proxyCreationCode = proxy.bytecode.object
 if (!proxyCreationCode || proxyCreationCode === '0x') {
@@ -101,7 +102,7 @@ const FIELDS = [
  * later still — that a generation can absorb a new step contract without moving an address is the
  * whole reason these are optional rather than a reason to cut a generation.
  */
-const OPTIONAL_FIELDS = ['bungeeReceiver', 'paymentSteps', 'convertSteps', 'cooldownSteps', 'bridgeSteps', 'sellBalanceHandler', 'paymentHandler', 'hookPaymentSteps', 'convertHandler']
+const OPTIONAL_FIELDS = ['bungeeReceiver', 'paymentSteps', 'convertSteps', 'cooldownSteps', 'bridgeSteps', 'sellBalanceHandler', 'paymentHandler', 'hookPaymentSteps', 'convertHandler', 'hookWrapSteps']
 
 const byGeneration = new Map()
 for (const dir of readdirSync(deploymentsDir)) {
@@ -200,6 +201,9 @@ export const SELL_BALANCE_HANDLER_ABI = ${JSON.stringify(sellBalance.abi, null, 
 export const PAYMENT_HANDLER_ABI = ${JSON.stringify(paymentHandler.abi, null, 2)} as const
 
 export const HOOK_PAYMENT_STEPS_ABI = ${JSON.stringify(hookPayment.abi, null, 2)} as const
+
+/** Wraps a native arrival ahead of \`approvePayment\`, when the wrapper is what the activator sells. */
+export const HOOK_WRAP_STEPS_ABI = ${JSON.stringify(hookWrap.abi, null, 2)} as const
 
 /** \`PaymentHandler\` with the price left open too: each order's minimum is signed by the recipe's pricer. */
 export const CONVERT_HANDLER_ABI = ${JSON.stringify(convertHandler.abi, null, 2)} as const

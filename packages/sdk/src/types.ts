@@ -118,6 +118,8 @@ export interface DropAddresses {
    * order's minimum is signed by the recipe's pricer; its recipes approve through `HookPaymentSteps`.
    */
   convertHandler?: Address
+  /** `HookWrapSteps`: wraps a gasless convert's native arrival ahead of `approvePayment`. */
+  hookWrapSteps?: Address
   /**
    * `GPv2Settlement` and `ComposableCoW`. Not cow-drop's own contracts and not inputs to a drop
    * address — but they *are* constructor inputs to the step contracts, so they belong to the

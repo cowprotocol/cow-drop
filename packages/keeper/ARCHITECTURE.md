@@ -94,7 +94,9 @@ so it is forwarded by activating, under the ordinary policy.
 A `convertViaHook` recipe is priced as a convert drop is (a sell quote less `convertHaircutBps`), and
 the order is built with `buildHookConvertOrder`. The handler only takes a minimum its pricer signed, so
 the keeper signs with its payer key (`signPrice`); registration already refuses a convert drop whose
-pricer is someone else. An arrival in `buyToken` is forwarded by transaction, as for a payment.
+pricer is someone else. An arrival in `buyToken` is forwarded by transaction, as for a payment. With
+`native` set, native is polled and folded into the wrapper as for a convert drop, and the order always
+carries the hook, since only the hook wraps it.
 
 ## Payment drops
 
@@ -202,9 +204,10 @@ registry. `/v1/events` refuses an unfiltered stream for the same reason.
   **aggregate**: everything one owner is waiting on, and how much is in each.
 - **Except to the owner.** `POST /v1/drops/export` returns the recipe and its appData documents to
   whoever proves control of the address the recipe names, with an EIP-712 signature bound to this
-  keeper's payer and good for minutes. Both concerns above are concerns about *other people*: the owner
-  can already read their own intent and already activate their own drop. See the SDK's
-  `recipeExport.ts`.
+  keeper's payer and good for minutes. It names no chain, so one signature serves every chain the same
+  payer runs, once each; version 1, which named the chain, is still accepted. Both concerns above are
+  concerns about *other people*: the owner can already read their own intent and already activate their
+  own drop. See the SDK's `recipeExport.ts`.
 
 ## Money
 

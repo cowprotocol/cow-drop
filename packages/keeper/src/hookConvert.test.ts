@@ -3,6 +3,7 @@ import {
   convertPriceTypedData,
   decodeHookSignature,
   getDeployment,
+  type DropStepJson,
   PAYMENT_STEPS_ABI,
 } from '@cowprotocol/cow-drop-sdk'
 import {
@@ -49,13 +50,14 @@ const quoter: PaymentQuoter = {
   quoteSell: async () => ({ buyAmount: QUOTED, feeAmount: 0n }),
 }
 
-function harness(setup: { balances: bigint[]; token: Address; signs?: boolean }) {
+function harness(setup: { balances: bigint[]; token?: Address; native?: bigint; signs?: boolean }) {
   const drop = registered({ recipe, generation: 2 })
   const store = memoryStore([drop])
   const chain = fakeChain({
-    balances: setup.balances,
+    // Native is poll target zero, as for any convert drop that takes it; the tokens follow in order.
+    balances: [setup.native ?? 0n, ...setup.balances],
     head: 20_000n,
-    transfers: [{ token: setup.token, to: drop.address, blockNumber: 19_990n }],
+    transfers: setup.token ? [{ token: setup.token, to: drop.address, blockNumber: 19_990n }] : [],
   })
   const submitter = fakeSubmitter(chain.calls)
   const clock = manualClock()
@@ -88,10 +90,15 @@ function harness(setup: { balances: bigint[]; token: Address; signs?: boolean })
 }
 
 describe('a convert drop activated by its own order', () => {
-  it('is read as a convert that is posted, with no native to poll', () => {
+  it('is read as a convert that is posted, polling native, which its hook wraps', () => {
     expect(hookPosted(recipe)).toBe(true)
     expect(deriveHints(recipe).convert).toEqual({ buyToken: cow, pricer: PAYER.address.toLowerCase() })
-    expect(deriveHints(recipe).native).toBe(false)
+    expect(deriveHints(recipe).native).toBe(true)
+  })
+
+  it('polls no native for a recipe saved before the hook could wrap it', () => {
+    const { native: _, ...step } = recipe.steps[0] as Extract<DropStepJson, { type: 'convertViaHook' }>
+    expect(deriveHints({ ...recipe, steps: [step] }).native).toBe(false)
   })
 
   it('is refused by a keeper that is not its pricer, which could never sign its orders', async () => {
@@ -155,5 +162,26 @@ describe('a convert drop activated by its own order', () => {
 
     expect(h.orders).toHaveLength(0)
     expect(h.chain.calls).toContain('broadcast')
+  })
+
+  it('sells native as the wrapper, with the hook that wraps it, though the relayer is already approved', async () => {
+    const h = harness({ balances: [], native: ARRIVED })
+    h.chain.state.allowance = 2n ** 256n - 1n
+
+    await h.keeper.tick()
+
+    expect(h.chain.calls).not.toContain('broadcast')
+    expect(h.orders[0]).toMatchObject({ sellToken: wxdai, buyToken: COW, sellAmount: ARRIVED.toString() })
+    const [hook] = JSON.parse(h.documents[0]!).metadata.hooks.pre
+    const { args } = decodeFunctionData({ abi: PAYMENT_STEPS_ABI, data: hook.callData })
+    expect((args![2] as Address).toLowerCase()).toBe(wxdai)
+  })
+
+  it('sells native and wrapped together, since the hook wraps before the order settles', async () => {
+    const h = harness({ balances: [ARRIVED], native: 5n * 10n ** 18n, token: wxdai })
+
+    await h.keeper.tick()
+
+    expect(h.orders[0]).toMatchObject({ sellToken: wxdai, sellAmount: (ARRIVED + 5n * 10n ** 18n).toString() })
   })
 })

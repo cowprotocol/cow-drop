@@ -15,20 +15,15 @@ const SENTENCES: Record<string, string> = {
   unreachable: 'cannot be reached, so nothing is watching drops there. You can still activate a drop yourself.',
 }
 
+const GASLESS = new Set(['sellBalanceViaHook', 'paymentViaHook', 'convertViaHook'])
+
 /**
- * `payer-below-floor`, for the recipe on screen. A gasless drop's order costs the keeper no gas, so
- * an empty payer only matters to the rest — and to a payment made in the token it asks for, which
- * is forwarded by transaction.
+ * `payer-below-floor`, only for a drop on screen that needs the keeper's gas. Gasless drops are the
+ * usual case and an empty payer is normal for them, so it is not worth a warning.
  */
 function payerSentence(recipe: DropRecipeJson | undefined): string | null {
-  if (recipe?.steps.some((step) => step.type === 'sellBalanceViaHook')) return null
-  if (recipe?.steps.some((step) => step.type === 'paymentViaHook')) {
-    return 'is out of gas money. A payment in another token still settles gaslessly, but one in the token asked for waits until you forward it yourself.'
-  }
-  if (recipe?.steps.some((step) => step.type === 'convertViaHook')) {
-    return 'is out of gas money. Arrivals still convert gaslessly, but one already in the token asked for waits until you forward it yourself.'
-  }
-  return 'is out of gas money, so it is not paying for activations. Gasless drops still go through, and you can activate any other drop yourself.'
+  if (!recipe || recipe.steps.some((step) => GASLESS.has(step.type))) return null
+  return 'has no gas money, so it will not activate this drop. Activate it yourself once funded.'
 }
 
 /**

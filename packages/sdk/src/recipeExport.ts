@@ -14,7 +14,7 @@ import type { Address, Hex } from 'viem'
  */
 
 export const RECIPE_EXPORT_DOMAIN_NAME = 'cow-drop keeper'
-export const RECIPE_EXPORT_DOMAIN_VERSION = '1'
+export const RECIPE_EXPORT_DOMAIN_VERSION = '2'
 
 /** A signature is a bearer token until it expires. Minutes are enough to click a button. */
 export const RECIPE_EXPORT_MAX_WINDOW_SECONDS = 600
@@ -51,25 +51,46 @@ export interface RecipeExportRequest {
   nonce: Hex
 }
 
-/** No `verifyingContract`: a keeper is not a contract, and the payer is the binding that matters. */
-export function recipeExportTypedData(request: RecipeExportRequest, chainId: number) {
+/**
+ * No `verifyingContract`: a keeper is not a contract, and the payer is the binding that matters. No
+ * `chainId` either, so the wallet signs on whatever chain it is on and one signature serves the keeper
+ * on every chain it runs. Each chain keeps its own nonces, so it is still good once per chain.
+ */
+export function recipeExportTypedData(request: RecipeExportRequest) {
   return {
     domain: {
       name: RECIPE_EXPORT_DOMAIN_NAME,
       version: RECIPE_EXPORT_DOMAIN_VERSION,
+    },
+    types: RECIPE_EXPORT_TYPES,
+    primaryType: 'RecipeExport' as const,
+    message: exportMessage(request),
+  } as const
+}
+
+/** Version 1, which bound the chain too and so had to be signed on it. Keepers still accept it. */
+export function recipeExportTypedDataV1(request: RecipeExportRequest, chainId: number) {
+  return {
+    domain: {
+      name: RECIPE_EXPORT_DOMAIN_NAME,
+      version: '1',
       chainId: BigInt(chainId),
     },
     types: RECIPE_EXPORT_TYPES,
     primaryType: 'RecipeExport' as const,
-    message: {
-      owner: request.owner,
-      keeper: request.keeper,
-      scope: request.scope,
-      issuedAt: BigInt(request.issuedAt),
-      expiresAt: BigInt(request.expiresAt),
-      nonce: request.nonce,
-    },
+    message: exportMessage(request),
   } as const
+}
+
+function exportMessage(request: RecipeExportRequest) {
+  return {
+    owner: request.owner,
+    keeper: request.keeper,
+    scope: request.scope,
+    issuedAt: BigInt(request.issuedAt),
+    expiresAt: BigInt(request.expiresAt),
+    nonce: request.nonce,
+  }
 }
 
 /** `all` for every drop, or one address lowercased — the form the verifier compares against. */

@@ -15,28 +15,40 @@ import { StepTable } from './StepTable.js'
  * actions the place it is shown in offers.
  */
 
-const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`
-
 /** What kind of drop it is, as a small badge. */
 export function DropKindBadge({ drop }: { drop: KnownDrop }) {
   return <span className="drop-kind">{dropKind(drop.recipe)}</span>
 }
 
 /** The address line: the chain's mark, then the address, linked to the explorer when shown in full. */
-function AddressLine({ drop, full }: { drop: KnownDrop; full: boolean }) {
-  const chainId = drop.recipe.chainId
-  const explorer = full ? explorerAddressUrl(chainId, drop.address) : null
+/**
+ * The whole address, linked to the explorer: a shortened one cannot be checked against anything.
+ * `link={false}` inside a card you pick from, whose summary is a button a link cannot sit in.
+ */
+export function AddressLine({
+  chainId,
+  address,
+  link = true,
+  bench = false,
+}: {
+  chainId: number
+  address: string
+  link?: boolean
+  /** The drop on the bench, which names its chain elsewhere. */
+  bench?: boolean
+}) {
+  const explorer = link ? explorerAddressUrl(chainId, address) : null
   return (
-    <span className="drop-card-address" title={`${chainLabel(chainId)} · ${drop.address}`}>
-      <ChainLogo chainId={chainId} size={full ? 16 : 13} />
+    <span className="drop-card-address" title={`${chainLabel(chainId)} · ${address}`}>
+      <ChainLogo chainId={chainId} size={bench ? 16 : 13} />
       {explorer ? (
         <a href={explorer} target="_blank" rel="noreferrer" title={`View on ${chainLabel(chainId)}`}>
-          <code>{drop.address}</code>
+          <code>{address}</code>
         </a>
       ) : (
-        <code>{full ? drop.address : short(drop.address)}</code>
+        <code>{address}</code>
       )}
-      {!full && <span className="drop-card-chain">{chainLabel(chainId)}</span>}
+      {!bench && <span className="drop-card-chain">{chainLabel(chainId)}</span>}
     </span>
   )
 }
@@ -132,25 +144,9 @@ export function DropDetails({
   )
 }
 
-export function DropCard({
-  drop,
-  variant = 'row',
-  leading,
-  meta,
-  actions,
-  note,
-  onSelect,
-  selectDisabled = false,
-  selectLabel,
-  active = false,
-  current = false,
-  owner,
-  detailsActions,
-  defaultOpen = false,
-  className,
-}: {
-  drop: KnownDrop
-  /** `row` for lists, with a short address; `bench` for the drop being built, with it in full. */
+/** Shared by every card: what the frame around a summary takes. */
+interface FrameProps {
+  /** `row` for lists; `bench` for the drop being built. */
   variant?: 'row' | 'bench'
   /** Before the summary, such as a QR. */
   leading?: ReactNode
@@ -158,8 +154,6 @@ export function DropCard({
   meta?: ReactNode
   /** The buttons this place offers, before the details toggle. */
   actions?: ReactNode
-  /** A line under the summary, such as why it cannot be picked. */
-  note?: ReactNode
   /** Makes the summary a button, for a list you pick from. */
   onSelect?: () => void
   selectDisabled?: boolean
@@ -167,33 +161,30 @@ export function DropCard({
   selectLabel?: string
   /** Highlighted, as the keyboard's place in a list. */
   active?: boolean
-  /** The one already chosen. */
-  current?: boolean
-  /** The owner of the drop being built, which the details compare this drop's owner against. */
-  owner?: string
-  /** At the foot of the details, so a long step table does not have to be scrolled back up. */
-  detailsActions?: ReactNode
   defaultOpen?: boolean
   className?: string
-}) {
+  /** Under everything, inside the card: a confirmation, say. */
+  children?: ReactNode
+}
+
+/** The card around a summary: its actions, the details toggle, and the details, built only when open. */
+export function CardFrame({
+  label,
+  summary,
+  details,
+  variant = 'row',
+  leading,
+  meta,
+  actions,
+  onSelect,
+  selectDisabled = false,
+  selectLabel,
+  active = false,
+  defaultOpen = false,
+  className,
+  children,
+}: FrameProps & { label: string; summary: ReactNode; details: () => ReactNode }) {
   const [open, setOpen] = useState(defaultOpen)
-  // Cached per chain, so a list of cards loads it once.
-  const tokens = useTokenList(drop.recipe.chainId)
-  const label = drop.recipe.label
-
-  const summary = (
-    <>
-      <span className="drop-card-title">
-        <DropKindBadge drop={drop} />
-        <strong>{label}</strong>
-        {current && <span className="drop-card-tick"> ✓</span>}
-      </span>
-      <AddressLine drop={drop} full={variant === 'bench'} />
-      <span className="drop-card-does">{describeDrop(drop.recipe, tokens)}</span>
-      {note && <span className="drop-card-note">{note}</span>}
-    </>
-  )
-
   const classes = [
     'drop-card',
     `drop-card-${variant}`,
@@ -236,11 +227,61 @@ export function DropCard({
           </button>
         </div>
       </div>
-      {open && (
-        <DropDetails drop={drop} owner={owner} openable={variant !== 'bench'}>
+      {open && details()}
+      {children}
+    </div>
+  )
+}
+
+/** A drop whose recipe this page has. */
+export function DropCard({
+  drop,
+  note,
+  current = false,
+  owner,
+  detailsActions,
+  ...frame
+}: FrameProps & {
+  drop: KnownDrop
+  /** A line under the summary, such as why it cannot be picked. */
+  note?: ReactNode
+  /** The one already chosen. */
+  current?: boolean
+  /** The owner of the drop being built, which the details compare this drop's owner against. */
+  owner?: string
+  /** At the foot of the details, so a long step table does not have to be scrolled back up. */
+  detailsActions?: ReactNode
+}) {
+  // Cached per chain, so a list of cards loads it once.
+  const tokens = useTokenList(drop.recipe.chainId)
+  const label = drop.recipe.label
+
+  return (
+    <CardFrame
+      {...frame}
+      label={label}
+      summary={
+        <>
+          <span className="drop-card-title">
+            <DropKindBadge drop={drop} />
+            <strong>{label}</strong>
+            {current && <span className="drop-card-tick"> ✓</span>}
+          </span>
+          <AddressLine
+            chainId={drop.recipe.chainId}
+            address={drop.address}
+            link={!frame.onSelect}
+            bench={frame.variant === 'bench'}
+          />
+          <span className="drop-card-does">{describeDrop(drop.recipe, tokens)}</span>
+          {note && <span className="drop-card-note">{note}</span>}
+        </>
+      }
+      details={() => (
+        <DropDetails drop={drop} owner={owner} openable={frame.variant !== 'bench'}>
           {detailsActions}
         </DropDetails>
       )}
-    </div>
+    />
   )
 }

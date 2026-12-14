@@ -8,6 +8,7 @@ import {
   GUARD_STEPS_ABI,
   CONVERT_STEPS_ABI,
   HOOK_PAYMENT_STEPS_ABI,
+  HOOK_WRAP_STEPS_ABI,
   COOLDOWN_STEPS_ABI,
   PAYMENT_STEPS_ABI,
   PRESIGN_STEPS_ABI,
@@ -139,6 +140,11 @@ export interface ConvertViaHookParams {
   /** The appData of an order posted with no hook. Defaults to cow-drop's own. Unused when strict. */
   appData?: Hex
   orderSalt?: Hex
+  /**
+   * Wrap a native arrival in the hook, so the drop takes the chain's own currency as well as tokens.
+   * Its order sells the wrapper, at the wrapped and native balances together. Changes the address.
+   */
+  native?: boolean
 }
 
 export interface TwapFromBalanceParams {
@@ -471,12 +477,18 @@ export const steps = {
    * minimum from the pricer's signature. Build the order to post with `buildHookConvertOrder`.
    */
   convertViaHook(
-    deployment: Pick<DropDeployment, 'hookPaymentSteps' | 'convertHandler' | 'paymentSteps' | 'composableCow' | 'executor'>,
+    deployment: Pick<
+      DropDeployment,
+      'hookPaymentSteps' | 'convertHandler' | 'hookWrapSteps' | 'paymentSteps' | 'composableCow' | 'executor'
+    >,
     params: ConvertViaHookParams,
   ): DropCall[] {
-    const { hookPaymentSteps, convertHandler, paymentSteps } = deployment
+    const { hookPaymentSteps, convertHandler, paymentSteps, hookWrapSteps } = deployment
     if (!hookPaymentSteps || !convertHandler || !paymentSteps) {
       throw new Error('this generation has no ConvertHandler; convertViaHook needs it deployed')
+    }
+    if (params.native && !hookWrapSteps) {
+      throw new Error('this generation has no HookWrapSteps; a gasless convert cannot take native')
     }
     if (params.validitySeconds <= 0n) throw new Error('validitySeconds must be greater than zero')
     if (params.receiver.toLowerCase() === ZERO_ADDRESS) {
@@ -504,6 +516,10 @@ export const steps = {
     })
 
     return [
+      // First, so `approvePayment` finds the wrapped balance. It does nothing unless the wrapper is sold.
+      ...(params.native
+        ? [stepCall(hookWrapSteps!, encodeFunctionData({ abi: HOOK_WRAP_STEPS_ABI, functionName: 'wrapNativeIfSold' }))]
+        : []),
       stepCall(
         hookPaymentSteps,
         encodeFunctionData({

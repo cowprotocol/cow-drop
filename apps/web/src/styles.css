@@ -1230,42 +1230,6 @@ details.saved > summary {
   margin: 0;
 }
 
-.saved-list {
-  list-style: none;
-  margin: 0.6rem 0 0;
-  padding: 0;
-  display: grid;
-  gap: 0.5rem;
-}
-
-.saved-list li {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  justify-content: space-between;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.55rem 0.7rem;
-  flex-wrap: wrap;
-}
-
-.saved-main {
-  display: grid;
-  gap: 0.15rem;
-  min-width: 0;
-}
-
-.saved-main code {
-  color: var(--muted);
-  word-break: break-all;
-}
-
-.saved-meta {
-  color: var(--muted);
-  font-size: 0.78rem;
-}
-
 .saved-actions {
   display: flex;
   gap: 0.4rem;
@@ -1282,7 +1246,7 @@ details.saved > summary {
  * browser dialog can show none of that. Full width so the warning is read, not skimmed past.
  */
 .saved-confirm {
-  flex-basis: 100%;
+  margin: 0 0.6rem 0.6rem;
   border-radius: 6px;
 }
 
@@ -2200,7 +2164,6 @@ a.chain-tag:hover {
     width: 100%;
   }
 
-  .saved-list li,
   .bridge-history-row {
     flex-wrap: wrap;
   }
@@ -2396,6 +2359,54 @@ button.picker-term[aria-pressed='true'] {
 .drop-card-list > li > .drop-card,
 .picker-list .drop-card.is-open {
   border: 1px solid var(--border);
+}
+
+.drop-card-list > li > .drop-card {
+  background: var(--bg);
+}
+
+.drop-list {
+  margin-top: 0.6rem;
+}
+
+/* The list's buttons on the left, its filters on the right: one row, not two half-empty ones. */
+.drop-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+/* The rest of the row: shrunk to its content, the two filters' `100%` cap would stack them. */
+.drop-list-toolbar .list-filters {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+/* As tall as the buttons beside them. */
+.drop-list-toolbar .select-trigger {
+  min-height: 0;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+/*
+ * Five buttons do not fit beside the summary, and whether they wrapped used to depend on how long the
+ * date was. Their own line, always, so every row lays out alike.
+ */
+.drop-list .drop-card-actions {
+  flex: 1 1 100%;
+  justify-content: flex-end;
+}
+
+/* The Drops tab's meta: the keeper's tag over the date, right-aligned against the buttons. */
+.drop-row-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.2rem;
 }
 
 .picker-list .drop-card.is-open {

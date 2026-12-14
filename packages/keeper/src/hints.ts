@@ -56,9 +56,10 @@ export function deriveHints(recipe: DropRecipeJson): WatchHints {
         break
 
       case 'convertViaHook':
-        // As `convert`, except native does not count: `HookPaymentSteps` approves a token and wraps
-        // nothing, so a plain ETH/xDAI transfer waits there until its owner rescues it.
+        // As `convert`. Native counts only with `native`, whose hook wraps it; without it a plain
+        // ETH/xDAI transfer waits there until its owner rescues it.
         convert = { buyToken: lower(step.buyToken), pricer: lower(step.pricer ?? ZERO) }
+        if (step.native) native = true
         break
 
       case 'convert':

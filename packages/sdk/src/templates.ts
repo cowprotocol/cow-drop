@@ -503,6 +503,8 @@ export function convertOnArrival(params: ConvertOnArrivalParams): DropRecipeJson
             receiver: params.receiver ?? params.owner,
             pricer: params.pricer ?? '0x0000000000000000000000000000000000000000',
             validitySeconds: params.validitySeconds ?? 30 * 60,
+            // As the transaction path does: one address takes native and tokens alike.
+            native: true,
             // A time window is a guard, and a guard only holds on every order if the step is strict.
             ...(timeGuards(params).length > 0 ? { strict: true } : {}),
             ...(postHooks.length > 0 && paymentSteps

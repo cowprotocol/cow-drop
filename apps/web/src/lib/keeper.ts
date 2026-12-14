@@ -398,52 +398,84 @@ export interface ExportedKeeperDrop {
 }
 
 /**
- * Ask a keeper for the recipes it holds for you, proving who you are with a signature. The exception
- * to "the keeper hands out no recipes" above; why it is safe is in the SDK's `recipeExport.ts`.
+ * Ask the keepers of `chainIds` for the recipes they hold for you, proving who you are with a
+ * signature. The exception to "the keeper hands out no recipes" above; why it is safe is in the SDK's
+ * `recipeExport.ts`.
  *
  * What comes back is still untrusted — a signature proves you control the address, not that you wrote
  * the recipe naming it. Decode and show it before anyone funds anything.
  *
- * Two round trips: the payer is read first and signed in, binding the signature to this keeper.
+ * The signature names a keeper's payer and no chain, so it is signed on whatever chain the wallet is
+ * on, once per payer: a keeper running every chain from one payer costs one prompt for all of them.
+ * A chain that fails is reported in `failures` rather than losing what the others returned.
  */
 export async function exportKeeperRecipes(params: {
   owner: Address
-  chainId: number
+  chainIds: readonly number[]
+  /** One drop, or every drop the keepers hold for `owner`. */
+  drop?: Address
   sign: (typedData: ReturnType<typeof recipeExportTypedData>) => Promise<Hex>
-}): Promise<ExportedKeeperDrop[]> {
-  const base = keeperUrl(params.chainId)
-  if (!base) throw new Error('no keeper is configured for this chain')
+}): Promise<{ drops: ExportedKeeperDrop[]; failures: { chainId: number; message: string }[] }> {
+  const drops: ExportedKeeperDrop[] = []
+  const failures: { chainId: number; message: string }[] = []
+  const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
-  const health = await fetch(`${base}/v1/health`)
-  // 503 carries a full body — a payer below its floor still answers, and still names itself.
-  const reported = (await parse(health)) as { payer?: Address }
-  if (!reported.payer) throw new Error('this keeper did not report a payer, so a signature cannot be bound to it')
-
-  const issuedAt = Math.floor(Date.now() / 1000)
-  const request = {
-    owner: params.owner,
-    keeper: reported.payer,
-    scope: recipeExportScope(),
-    issuedAt,
-    // Long enough to approve in a wallet, short enough that a leak goes stale.
-    expiresAt: issuedAt + 120,
-    nonce: randomNonce(),
+  // The payer of each chain's keeper, which is what a signature binds.
+  const byPayer = new Map<string, { payer: Address; chains: { chainId: number; base: string }[] }>()
+  for (const chainId of params.chainIds) {
+    const base = keeperUrl(chainId)
+    if (!base) {
+      failures.push({ chainId, message: 'no keeper is configured for this chain' })
+      continue
+    }
+    try {
+      // 503 carries a full body — a payer below its floor still answers, and still names itself.
+      const reported = (await parse(await fetch(`${base}/v1/health`))) as { payer?: Address } | undefined
+      if (!reported?.payer) throw new Error('the keeper did not report a payer to bind a signature to')
+      const key = reported.payer.toLowerCase()
+      const group = byPayer.get(key) ?? { payer: reported.payer, chains: [] }
+      group.chains.push({ chainId, base })
+      byPayer.set(key, group)
+    } catch (cause) {
+      failures.push({ chainId, message: reason(cause) })
+    }
   }
 
-  const signature = await params.sign(recipeExportTypedData(request, params.chainId))
+  for (const { payer, chains } of byPayer.values()) {
+    const issuedAt = Math.floor(Date.now() / 1000)
+    const request = {
+      owner: params.owner,
+      keeper: payer,
+      scope: recipeExportScope(params.drop),
+      issuedAt,
+      // Long enough to approve in a wallet, short enough that a leak goes stale.
+      expiresAt: issuedAt + 120,
+      nonce: randomNonce(),
+    }
+    // A rejection throws: nothing more should be asked for once the owner has said no.
+    const signature = await params.sign(recipeExportTypedData(request))
 
-  const response = await fetch(`${base}/v1/drops/export`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ request, signature }),
-  })
-  if (response.status === 404 || response.status === 501) {
-    throw new Error('this keeper cannot export recipes — it is older than this page')
+    for (const { chainId, base } of chains) {
+      try {
+        const response = await fetch(`${base}/v1/drops/export`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ request, signature }),
+        })
+        const body = await parse(response)
+        // The keeper's own 404 says it holds nothing for you there; one with no error code is a route it lacks.
+        if ((body as { error?: string } | undefined)?.error === 'not-found') continue
+        if (response.status === 404 || response.status === 501) {
+          throw new Error('this keeper cannot export recipes — it is older than this page')
+        }
+        if (!response.ok) fail(response, body)
+        drops.push(...(body as { drops: ExportedKeeperDrop[] }).drops)
+      } catch (cause) {
+        failures.push({ chainId, message: reason(cause) })
+      }
+    }
   }
-
-  const body = await parse(response)
-  if (!response.ok) fail(response, body)
-  return (body as { drops: ExportedKeeperDrop[] }).drops
+  return { drops, failures }
 }
 
 /** 32 bytes from the platform CSPRNG, so one signature cannot be replayed inside its own window. */

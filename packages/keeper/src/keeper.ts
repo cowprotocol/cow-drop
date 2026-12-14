@@ -675,7 +675,7 @@ export function createKeeper(options: KeeperOptions): Keeper {
         await retire(drop, 'terminal-revert')
         result.retired++
       } else if (revert.class === 'blocked') {
-        await block(drop, 'cost-too-high', revert.detail, now() + 60 * 60_000)
+        await block(drop, 'contract-missing', revert.detail, now() + 60 * 60_000)
         result.blocked++
       } else if (drop.lastSimulation?.revert !== revert.detail) {
         // Only log a *change* of reason, or a drop waiting on a time window fills the log.
@@ -777,13 +777,15 @@ export function createKeeper(options: KeeperOptions): Keeper {
     const converting = paying && drop.hints.convert ? findHookConvert(deployment, drop.setupData) : undefined
     if (paying && converting) {
       const selling = { sellToken: paying.sellToken, balance: paying.balance }
+      // The order counts native in the wrapper's balance, and only the hook wraps it.
+      const wrapping = (balances['native'] ?? 0n) > 0n && selling.sellToken === wrappedNativeOf(chainId)
       try {
         orders.push(
           await buildHookConvertOrder({
             ...base,
             ...selling,
             minBuyAmount: paying.minBuyAmount!,
-            hook: await withHook(selling, converting.data.strict),
+            hook: wrapping || (await withHook(selling, converting.data.strict)),
             signPrice,
           }),
         )

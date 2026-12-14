@@ -88,6 +88,7 @@ the TWAP handler address did.
 | `StopLossSteps` | vault relayer, ComposableCoW, StopLoss handler | `stopLossFromBalance(…)` |
 | `PaymentSteps` | settlement, vault relayer, `DropExecutor` | `presignPayment(…)`, plus the entry point `activatePayment(…)` |
 | `BridgeSteps` | — | `bridgeAcross(…)`, `bridgeCctp(…)` |
+| `HookWrapSteps` | `PaymentSteps` | `wrapNativeIfSold()` |
 
 - `requireMinBalance` / `requireTimeWindow` — revert unless enough has arrived, or outside an absolute
   window. `token = address(0)` guards the native balance; a `0` bound means unbounded.
@@ -317,7 +318,11 @@ without it. Lowering the minimum changes the order hash, and the drop is in the 
 fits one order on one drop. A zero pricer lets anyone price, as plain `convert` does.
 
 It reuses the payment's hook and step (`PaymentSteps.activatePayment`, `HookPaymentSteps.approvePayment`):
-once the order names the token, activation is the same. Like the payment, it wraps no native balance.
+once the order names the token, activation is the same. For native, a recipe can run
+`HookWrapSteps.wrapNativeIfSold` first: it wraps the drop's native balance when the token named at
+activation is the wrapper, as `ConvertSteps` does, so the order sells both balances as the wrapper. CoW's
+order book runs an order's pre-hooks before checking its balance, so the wrapped amount counts at
+submission too.
 
 ## Build settings are load-bearing
 
@@ -346,7 +351,7 @@ addresses cow-shed#79 records as live on Gnosis is proof it reproduces the canon
 | `steps/StopLossSteps.t.sol` | The stop-loss step, the deadline running from activation, and the thirteen-word `StopLossData` layout. |
 | `steps/ComposableBase.t.sol` | The half `TwapSteps` does not reach: `divisor == 1`, and a zero value factory routing to plain `create`. Uses a throwaway handler so the branch a future step will take does not ship unexercised. |
 | `handlers/SellBalanceHandler.t.sol` | Every refusal, both appData modes, a recipe that is not the drop's, and the recipe surviving a second run. A second suite starts from a drop activated in an earlier transaction: its order is refused without the hook, and when a guard makes the hook revert. Each runs the activation and the check in one transaction, since that is what the mark is about. |
-| `handlers/ConvertHandler.t.sol` | A minimum signed by the pricer or the owner, refused when unsigned, signed by a stranger, lowered after signing or replayed on another drop; no pricer; the shared field checks and strict mode. |
+| `handlers/ConvertHandler.t.sol` | A minimum signed by the pricer or the owner, refused when unsigned, signed by a stranger, lowered after signing or replayed on another drop; no pricer; the shared field checks and strict mode; and the same with `HookWrapSteps` first, plus native wrapped by the hook, alone or with a wrapped balance, and left alone when another token is sold. |
 | `handlers/PaymentHandler.t.sol` | The same for the any-token handler, plus a hook naming the wrong token, a second token arriving later, and a payment in the buy token being forwarded. |
 | `DropGnosisFork.t.sol` | Against the real Gnosis deployments. Skipped unless `GNOSIS_RPC_URL` is set. |
 

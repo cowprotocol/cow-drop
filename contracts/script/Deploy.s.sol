@@ -16,6 +16,7 @@ import {ConvertSteps} from "src/steps/ConvertSteps.sol";
 import {CooldownSteps} from "src/steps/CooldownSteps.sol";
 import {GuardSteps} from "src/steps/GuardSteps.sol";
 import {HookPaymentSteps} from "src/steps/HookPaymentSteps.sol";
+import {HookWrapSteps} from "src/steps/HookWrapSteps.sol";
 import {PaymentSteps} from "src/steps/PaymentSteps.sol";
 import {PresignSteps} from "src/steps/PresignSteps.sol";
 import {StopLossSteps} from "src/steps/StopLossSteps.sol";
@@ -83,6 +84,7 @@ contract DeployScript is Script {
         address paymentHandler;
         address convertHandler;
         address hookPaymentSteps;
+        address hookWrapSteps;
         address cowOrderPoster;
         address bungeeReceiver;
         address composableCow;
@@ -252,7 +254,7 @@ contract DeployScript is Script {
         }
 
         // `PaymentHandler` with the price left open too: each order's minimum is signed by the recipe's
-        // pricer. Its recipes approve through `HookPaymentSteps` like a payment's, so it adds no step.
+        // pricer. Its recipes approve through `HookPaymentSteps` like a payment's.
         bytes memory convertHandlerInit = abi.encodePacked(type(ConvertHandler).creationCode, abi.encode(executor));
         address convertHandler = _create2(convertHandlerInit);
         if (convertHandler.code.length == 0) {
@@ -266,6 +268,14 @@ contract DeployScript is Script {
         if (hookPaymentSteps.code.length == 0) {
             vm.broadcast();
             new HookPaymentSteps{salt: SALT}(DropConfig.VAULT_RELAYER, PaymentSteps(paymentSteps));
+        }
+
+        // Wraps a native arrival ahead of `approvePayment`, for a gasless convert.
+        bytes memory hookWrapInit = abi.encodePacked(type(HookWrapSteps).creationCode, abi.encode(paymentSteps));
+        address hookWrapSteps = _create2(hookWrapInit);
+        if (hookWrapSteps.code.length == 0) {
+            vm.broadcast();
+            new HookWrapSteps{salt: SALT}(PaymentSteps(paymentSteps));
         }
 
         // Not part of any drop address: nothing in a recipe reaches it, because the steps inline the
@@ -306,6 +316,7 @@ contract DeployScript is Script {
             paymentHandler: paymentHandler,
             convertHandler: convertHandler,
             hookPaymentSteps: hookPaymentSteps,
+            hookWrapSteps: hookWrapSteps,
             cowOrderPoster: cowOrderPoster,
             bungeeReceiver: bungeeReceiver,
             composableCow: composableCow,
@@ -340,6 +351,7 @@ contract DeployScript is Script {
         console.log("paymentHandler     ", d.paymentHandler);
         console.log("convertHandler     ", d.convertHandler);
         console.log("hookPaymentSteps   ", d.hookPaymentSteps);
+        console.log("hookWrapSteps      ", d.hookWrapSteps);
         console.log("cowOrderPoster     ", d.cowOrderPoster);
         console.log("bungeeReceiver     ", d.bungeeReceiver);
         console.log("executor           ", d.executor);
@@ -377,6 +389,7 @@ contract DeployScript is Script {
         vm.serializeAddress(obj, "paymentHandler", d.paymentHandler);
         vm.serializeAddress(obj, "convertHandler", d.convertHandler);
         vm.serializeAddress(obj, "hookPaymentSteps", d.hookPaymentSteps);
+        vm.serializeAddress(obj, "hookWrapSteps", d.hookWrapSteps);
         vm.serializeAddress(obj, "cowOrderPoster", d.cowOrderPoster);
         vm.serializeAddress(obj, "bungeeReceiver", d.bungeeReceiver);
         string memory json = vm.serializeAddress(obj, "executor", d.executor);

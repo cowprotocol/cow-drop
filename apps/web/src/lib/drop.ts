@@ -147,6 +147,7 @@ export async function readMissingForRecipe(compiled: CompiledRecipe): Promise<st
   const named = new Map(STEP_CONTRACTS.map((contract) => [contract.at(deployment).toLowerCase(), contract.name]))
   // Named here but not in `STEP_CONTRACTS`: only a bridge drop needs it, so no chain waits for it.
   if (deployment.bridgeSteps) named.set(deployment.bridgeSteps.toLowerCase(), 'BridgeSteps')
+  if (deployment.hookWrapSteps) named.set(deployment.hookWrapSteps.toLowerCase(), 'HookWrapSteps')
 
   const targets = new Map<string, string>()
   for (const call of compiled.recipe.calls) {

@@ -3199,6 +3199,41 @@ export const HOOK_PAYMENT_STEPS_ABI = [
   }
 ] as const
 
+/** Wraps a native arrival ahead of `approvePayment`, when the wrapper is what the activator sells. */
+export const HOOK_WRAP_STEPS_ABI = [
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "paymentSteps",
+        "type": "address",
+        "internalType": "contract PaymentSteps"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "PAYMENT_STEPS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract PaymentSteps"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "wrapNativeIfSold",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  }
+] as const
+
 /** `PaymentHandler` with the price left open too: each order's minimum is signed by the recipe's pricer. */
 export const CONVERT_HANDLER_ABI = [
   {

@@ -61,8 +61,10 @@ token, and the order built by `buildHookPaymentOrder` names it.
 `convertOnArrival({ activation: 'hook' })` does it for a convert, whose recipe commits to no price
 either. `buildHookConvertOrder` takes the minimum and a `signPrice` callback: the pricer (or the
 owner) signs `convertPriceTypedData` over the order, and `ConvertHandler` refuses an order without that
-signature. With a zero pricer no signature is needed, and nothing guards the minimum. Native arrivals
-are not wrapped.
+signature. With a zero pricer no signature is needed, and nothing guards the minimum. The template sets
+the step's `native`, so the hook wraps a native arrival first (`HookWrapSteps`) and the order sells the
+wrapper at the wrapped and native balances together. A step without it keeps its address and takes
+tokens only.
 
 `swapIntoDrop` sets the swap's `receiver` to the other drop and gives every order a post-hook that
 activates it, so the solver runs both. The receiver must be reusable and must need nothing decided at
