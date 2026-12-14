@@ -46,7 +46,7 @@ generate` pick the new directory up — it reads every `gen*/` and emits them al
 | `PaymentHandler` | `0x7f14b1C0473771c234Ba07dC68b8c6C74912540E` | live | new |
 | `ConvertHandler` | `0xd14835Ce11c59a38F26FF377a46Fd2142FF3D774` | live | new |
 | `HookPaymentSteps` | `0x640F2f235610FfE0832eD65524AbA1768496f457` | live | new |
-| `HookWrapSteps` | `0xfedc89C5Dc31c20BF3663923DF7345e834CF6873` | live, except BNB Chain | new |
+| `HookWrapSteps` | `0xfedc89C5Dc31c20BF3663923DF7345e834CF6873` | live | new |
 | `BridgeSteps` | `0x045ffB474f1F596189CADA6aBdd4a7B62579A4B0` | live | new |
 | `CowOrderPoster` | `0xeaCcAf23D2446208633c122dcC6a6Ab9fD62BA38` | live | **moved** |
 | `DropBungeeReceiver` | `0xbF4B4b7Ab60A2435177753ae32E2619627DC7e3C` | live | new |
