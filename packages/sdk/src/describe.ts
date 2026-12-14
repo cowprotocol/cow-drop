@@ -3,12 +3,14 @@ import { decodeFunctionData, type Abi, type Address, type Hex } from 'viem'
 import { decodeRecipe } from './encoding.js'
 import { COMPOSABLE_COW_CREATE_ABI, MARK_RAN_ABI } from './hookOrder.js'
 import {
+  BRIDGE_STEPS_ABI,
   STOP_LOSS_STEPS_ABI,
   TWAP_STEPS_ABI,
   GUARD_STEPS_ABI,
   CONVERT_STEPS_ABI,
   COOLDOWN_STEPS_ABI,
   HOOK_PAYMENT_STEPS_ABI,
+  HOOK_WRAP_STEPS_ABI,
   PAYMENT_STEPS_ABI,
   PRESIGN_STEPS_ABI,
   TOKEN_STEPS_ABI,
@@ -31,7 +33,9 @@ export type StepContractName =
   | 'PaymentSteps'
   | 'ConvertSteps'
   | 'CooldownSteps'
+  | 'BridgeSteps'
   | 'HookPaymentSteps'
+  | 'HookWrapSteps'
   /** Not a step contract: named only for a plain `create` registering this generation's handler. */
   | 'ComposableCoW'
   /** Not a step contract either: named for the plain `markRan` call that ends a strict recipe. */
@@ -82,7 +86,9 @@ const STEP_ABIS: Readonly<Record<StepContractName, Abi>> = {
   PaymentSteps: PAYMENT_STEPS_ABI as unknown as Abi,
   ConvertSteps: CONVERT_STEPS_ABI as unknown as Abi,
   CooldownSteps: COOLDOWN_STEPS_ABI as unknown as Abi,
+  BridgeSteps: BRIDGE_STEPS_ABI as unknown as Abi,
   HookPaymentSteps: HOOK_PAYMENT_STEPS_ABI as unknown as Abi,
+  HookWrapSteps: HOOK_WRAP_STEPS_ABI as unknown as Abi,
   ComposableCoW: COMPOSABLE_COW_CREATE_ABI as unknown as Abi,
   SellBalanceHandler: MARK_RAN_ABI as unknown as Abi,
 }
@@ -133,9 +139,11 @@ export function describeRecipe(setupData: Hex, deployment: DropDeployment): Desc
     ...(deployment.paymentSteps ? [[deployment.paymentSteps.toLowerCase(), 'PaymentSteps'] as const] : []),
     ...(deployment.convertSteps ? [[deployment.convertSteps.toLowerCase(), 'ConvertSteps'] as const] : []),
     ...(deployment.cooldownSteps ? [[deployment.cooldownSteps.toLowerCase(), 'CooldownSteps'] as const] : []),
+    ...(deployment.bridgeSteps ? [[deployment.bridgeSteps.toLowerCase(), 'BridgeSteps'] as const] : []),
     ...(deployment.hookPaymentSteps
       ? [[deployment.hookPaymentSteps.toLowerCase(), 'HookPaymentSteps'] as const]
       : []),
+    ...(deployment.hookWrapSteps ? [[deployment.hookWrapSteps.toLowerCase(), 'HookWrapSteps'] as const] : []),
     ...(deployment.sellBalanceHandler
       ? [[deployment.sellBalanceHandler.toLowerCase(), 'SellBalanceHandler'] as const]
       : []),
@@ -212,7 +220,7 @@ function registersSellBalance(
   call: { target: Address; callData: Hex; isDelegateCall: boolean },
   deployment: DropDeployment,
 ): StepContractName | undefined {
-  const handlers = [deployment.sellBalanceHandler, deployment.paymentHandler]
+  const handlers = [deployment.sellBalanceHandler, deployment.paymentHandler, deployment.convertHandler]
     .filter((handler) => handler !== undefined)
     .map((handler) => handler.toLowerCase())
   if (call.isDelegateCall || handlers.length === 0) return undefined

@@ -4,10 +4,13 @@ import {
   convertMinimum,
   buildActivatePaymentTx,
   buildActivateTx,
+  buildHookConvertOrder,
   buildHookOrder,
   buildHookPaymentOrder,
   COW_VAULT_RELAYER,
+  findHookConvert,
   findHookPayment,
+  type ConvertPriceTypedData,
   findSellBalanceOrders,
   hookNeeded,
   type HookOrder,
@@ -54,6 +57,11 @@ export interface KeeperOptions {
    * sending it a transaction would register the rule and still leave nobody to post the order.
    */
   orderBook?: OrderPoster
+  /**
+   * Signs as the pricer: the keeper's own payer. A gasless convert drop commits no price, so each
+   * order it posts needs this signature over its minimum. Without it those drops are never served.
+   */
+  signPrice?: (typedData: ConvertPriceTypedData) => Promise<Hex>
   /** How far back a payment drop's first `Transfer` scan reaches, in blocks. */
   transferLookbackBlocks?: bigint
   /** The widest block range one `eth_getLogs` asks for. Public RPCs refuse wide ones. */
@@ -130,6 +138,7 @@ export function createKeeper(options: KeeperOptions): Keeper {
     prices,
     quoter,
     orderBook,
+    signPrice,
     transferLookbackBlocks = 10_000n,
     maxTransferRange = 5_000n,
     maxTransferChunksPerTick = 10,
@@ -574,7 +583,7 @@ export function createKeeper(options: KeeperOptions): Keeper {
     result.simulated++
 
     let call: EvmCall
-    let paying: { sellToken: Address; balance: bigint } | undefined
+    let paying: { sellToken: Address; balance: bigint; minBuyAmount?: bigint } | undefined
     if (drop.hints.convert) {
       const converting = await chooseConvert(drop, paymentTokens, balances)
       if (!converting) {
@@ -592,14 +601,22 @@ export function createKeeper(options: KeeperOptions): Keeper {
         }))
         return
       }
-      paying = { sellToken: converting.sellToken, balance: converting.balance }
-      call = buildActivateConvertTx({
-        deployment,
-        owner: drop.recipe.owner,
-        setupData: drop.setupData,
-        sellToken: converting.sellToken,
-        minBuyAmount: converting.minBuyAmount,
-      })
+      paying = converting
+      // A gasless convert activates like a payment, naming the token; its price goes in the order.
+      call = hookPosted(drop.recipe)
+        ? buildActivatePaymentTx({
+            deployment,
+            owner: drop.recipe.owner,
+            setupData: drop.setupData,
+            sellToken: converting.sellToken,
+          })
+        : buildActivateConvertTx({
+            deployment,
+            owner: drop.recipe.owner,
+            setupData: drop.setupData,
+            sellToken: converting.sellToken,
+            minBuyAmount: converting.minBuyAmount,
+          })
     } else if (drop.hints.payment) {
       paying = await choosePayment(drop, paymentTokens, balances)
       if (!paying) {
@@ -658,7 +675,7 @@ export function createKeeper(options: KeeperOptions): Keeper {
         await retire(drop, 'terminal-revert')
         result.retired++
       } else if (revert.class === 'blocked') {
-        await block(drop, 'cost-too-high', revert.detail, now() + 60 * 60_000)
+        await block(drop, 'contract-missing', revert.detail, now() + 60 * 60_000)
         result.blocked++
       } else if (drop.lastSimulation?.revert !== revert.detail) {
         // Only log a *change* of reason, or a drop waiting on a time window fills the log.
@@ -677,7 +694,8 @@ export function createKeeper(options: KeeperOptions): Keeper {
     // Posted, not sent: the order carries the activation, so there is no gas to price or budget.
     // Except a payment made in the token asked for: there is no order to carry anything, so
     // forwarding it takes the transaction below, under the same policy as any other.
-    const forwarded = paying !== undefined && paying.sellToken === drop.hints.payment?.buyToken
+    const forwarded =
+      paying !== undefined && paying.sellToken === (drop.hints.payment ?? drop.hints.convert)?.buyToken
     if (hookPosted(drop.recipe) && !forwarded) {
       await postHookOrders(drop, digest, balances, result, paying)
       return
@@ -732,8 +750,8 @@ export function createKeeper(options: KeeperOptions): Keeper {
     digest: string,
     balances: Record<string, bigint>,
     result: KeeperTickResult,
-    /** For a payment drop, the token this tick chose to pay with. */
-    paying?: { sellToken: Address; balance: bigint },
+    /** For a payment or convert drop, the token this tick chose to sell, and a convert's minimum. */
+    paying?: { sellToken: Address; balance: bigint; minBuyAmount?: bigint },
   ): Promise<void> {
     const orderUids: Hex[] = []
     const base = { deployment, owner: drop.recipe.owner, setupData: drop.setupData, now: Math.floor(now() / 1000) }
@@ -756,7 +774,27 @@ export function createKeeper(options: KeeperOptions): Keeper {
     // A payment recipe names no token, so the one this tick priced is the order. A swap recipe names
     // its own, one per registration.
     const orders: HookOrder[] = []
-    if (paying) {
+    const converting = paying && drop.hints.convert ? findHookConvert(deployment, drop.setupData) : undefined
+    if (paying && converting) {
+      const selling = { sellToken: paying.sellToken, balance: paying.balance }
+      // The order counts native in the wrapper's balance, and only the hook wraps it.
+      const wrapping = (balances['native'] ?? 0n) > 0n && selling.sellToken === wrappedNativeOf(chainId)
+      try {
+        orders.push(
+          await buildHookConvertOrder({
+            ...base,
+            ...selling,
+            minBuyAmount: paying.minBuyAmount!,
+            hook: wrapping || (await withHook(selling, converting.data.strict)),
+            signPrice,
+          }),
+        )
+      } catch (cause) {
+        // No signer, most likely: registration already refused a pricer that is not this keeper.
+        logger.error(`could not build the order for drop ${drop.address}: ${describe(cause)}`)
+        return
+      }
+    } else if (paying) {
       const strict = findHookPayment(deployment, drop.setupData)?.data.strict ?? true
       orders.push(buildHookPaymentOrder({ ...base, ...paying, hook: await withHook(paying, strict) }))
     } else {

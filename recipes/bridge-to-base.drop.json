@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "generation": 2,
+  "label": "USDC to Base",
+  "chainId": 42161,
+  "owner": "0x1111111111111111111111111111111111111111",
+  "once": false,
+  "steps": [
+    {
+      "type": "requireMinBalance",
+      "token": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "minAmount": "10000000"
+    },
+    {
+      "type": "bridgeAcross",
+      "spokePool": "0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A",
+      "inputToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "outputToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "destinationChainId": 8453,
+      "recipient": "0x1111111111111111111111111111111111111111",
+      "limitPrice": { "price": "0.995", "sellDecimals": 6, "buyDecimals": 6 }
+    }
+  ]
+}

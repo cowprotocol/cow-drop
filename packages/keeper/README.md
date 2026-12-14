@@ -31,10 +31,12 @@ http://localhost:8787/xdai/v1/drops      Gnosis
 http://localhost:8787/mainnet/v1/drops   Ethereum
 http://localhost:8787/base/v1/drops      Base
 GET /v1/networks                         what this process serves, and where
+GET /v1/events?owner=0x…&drop=100:0x…    every chain's events on one stream
 ```
 
 A single chain is also served unprefixed (`/v1/drops`), so anything pointed at a one-chain keeper keeps
-working. The web app finds every chain from one base URL — see `VITE_KEEPER_BASE_URL` in
+working. The merged `/v1/events` exists because a browser allows six connections to a host: a stream per
+chain used them all up, and every other request to the keeper hung. The web app finds every chain from one base URL — see `VITE_KEEPER_BASE_URL` in
 [`apps/web/README.md`](../../apps/web/README.md).
 
 `--dry-run` decides and simulates everything without broadcasting; run it first. The default policy

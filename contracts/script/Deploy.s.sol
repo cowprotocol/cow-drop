@@ -7,13 +7,16 @@ import {console} from "forge-std/console.sol";
 import {CowOrderPoster} from "src/CowOrderPoster.sol";
 import {DropExecutor} from "src/DropExecutor.sol";
 import {DropBungeeReceiver} from "src/bridge/DropBungeeReceiver.sol";
+import {ConvertHandler} from "src/handlers/ConvertHandler.sol";
 import {PaymentHandler} from "src/handlers/PaymentHandler.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
 import {IComposableCowLike, ISettlementLike} from "src/interfaces/IDropExternal.sol";
+import {BridgeSteps} from "src/steps/BridgeSteps.sol";
 import {ConvertSteps} from "src/steps/ConvertSteps.sol";
 import {CooldownSteps} from "src/steps/CooldownSteps.sol";
 import {GuardSteps} from "src/steps/GuardSteps.sol";
 import {HookPaymentSteps} from "src/steps/HookPaymentSteps.sol";
+import {HookWrapSteps} from "src/steps/HookWrapSteps.sol";
 import {PaymentSteps} from "src/steps/PaymentSteps.sol";
 import {PresignSteps} from "src/steps/PresignSteps.sol";
 import {StopLossSteps} from "src/steps/StopLossSteps.sol";
@@ -76,9 +79,12 @@ contract DeployScript is Script {
         address paymentSteps;
         address convertSteps;
         address cooldownSteps;
+        address bridgeSteps;
         address sellBalanceHandler;
         address paymentHandler;
+        address convertHandler;
         address hookPaymentSteps;
+        address hookWrapSteps;
         address cowOrderPoster;
         address bungeeReceiver;
         address composableCow;
@@ -220,6 +226,14 @@ contract DeployScript is Script {
             new CooldownSteps{salt: SALT}();
         }
 
+        // No constructor arguments either: the recipe names the bridge contract, whose address differs
+        // per chain. Only recipes naming a bridge step reach it, so joining the generation moves nothing.
+        address bridgeSteps = _create2(type(BridgeSteps).creationCode);
+        if (bridgeSteps.code.length == 0) {
+            vm.broadcast();
+            new BridgeSteps{salt: SALT}();
+        }
+
         // A ComposableCoW handler rather than a step: a recipe names it inside the params it registers.
         // Takes the executor because it checks a recipe against the drop it is asked about. Only
         // recipes that register it reach this address, so joining the generation moves no drop.
@@ -239,12 +253,29 @@ contract DeployScript is Script {
             new PaymentHandler{salt: SALT}(DropExecutor(executor));
         }
 
+        // `PaymentHandler` with the price left open too: each order's minimum is signed by the recipe's
+        // pricer. Its recipes approve through `HookPaymentSteps` like a payment's.
+        bytes memory convertHandlerInit = abi.encodePacked(type(ConvertHandler).creationCode, abi.encode(executor));
+        address convertHandler = _create2(convertHandlerInit);
+        if (convertHandler.code.length == 0) {
+            vm.broadcast();
+            new ConvertHandler{salt: SALT}(DropExecutor(executor));
+        }
+
         bytes memory hookPaymentInit =
             abi.encodePacked(type(HookPaymentSteps).creationCode, abi.encode(DropConfig.VAULT_RELAYER, paymentSteps));
         address hookPaymentSteps = _create2(hookPaymentInit);
         if (hookPaymentSteps.code.length == 0) {
             vm.broadcast();
             new HookPaymentSteps{salt: SALT}(DropConfig.VAULT_RELAYER, PaymentSteps(paymentSteps));
+        }
+
+        // Wraps a native arrival ahead of `approvePayment`, for a gasless convert.
+        bytes memory hookWrapInit = abi.encodePacked(type(HookWrapSteps).creationCode, abi.encode(paymentSteps));
+        address hookWrapSteps = _create2(hookWrapInit);
+        if (hookWrapSteps.code.length == 0) {
+            vm.broadcast();
+            new HookWrapSteps{salt: SALT}(PaymentSteps(paymentSteps));
         }
 
         // Not part of any drop address: nothing in a recipe reaches it, because the steps inline the
@@ -280,9 +311,12 @@ contract DeployScript is Script {
             paymentSteps: paymentSteps,
             convertSteps: convertSteps,
             cooldownSteps: cooldownSteps,
+            bridgeSteps: bridgeSteps,
             sellBalanceHandler: sellBalanceHandler,
             paymentHandler: paymentHandler,
+            convertHandler: convertHandler,
             hookPaymentSteps: hookPaymentSteps,
+            hookWrapSteps: hookWrapSteps,
             cowOrderPoster: cowOrderPoster,
             bungeeReceiver: bungeeReceiver,
             composableCow: composableCow,
@@ -312,9 +346,12 @@ contract DeployScript is Script {
         console.log("paymentSteps       ", d.paymentSteps);
         console.log("convertSteps       ", d.convertSteps);
         console.log("cooldownSteps      ", d.cooldownSteps);
+        console.log("bridgeSteps        ", d.bridgeSteps);
         console.log("sellBalanceHandler ", d.sellBalanceHandler);
         console.log("paymentHandler     ", d.paymentHandler);
+        console.log("convertHandler     ", d.convertHandler);
         console.log("hookPaymentSteps   ", d.hookPaymentSteps);
+        console.log("hookWrapSteps      ", d.hookWrapSteps);
         console.log("cowOrderPoster     ", d.cowOrderPoster);
         console.log("bungeeReceiver     ", d.bungeeReceiver);
         console.log("executor           ", d.executor);
@@ -347,9 +384,12 @@ contract DeployScript is Script {
         vm.serializeAddress(obj, "paymentSteps", d.paymentSteps);
         vm.serializeAddress(obj, "convertSteps", d.convertSteps);
         vm.serializeAddress(obj, "cooldownSteps", d.cooldownSteps);
+        vm.serializeAddress(obj, "bridgeSteps", d.bridgeSteps);
         vm.serializeAddress(obj, "sellBalanceHandler", d.sellBalanceHandler);
         vm.serializeAddress(obj, "paymentHandler", d.paymentHandler);
+        vm.serializeAddress(obj, "convertHandler", d.convertHandler);
         vm.serializeAddress(obj, "hookPaymentSteps", d.hookPaymentSteps);
+        vm.serializeAddress(obj, "hookWrapSteps", d.hookWrapSteps);
         vm.serializeAddress(obj, "cowOrderPoster", d.cowOrderPoster);
         vm.serializeAddress(obj, "bungeeReceiver", d.bungeeReceiver);
         string memory json = vm.serializeAddress(obj, "executor", d.executor);

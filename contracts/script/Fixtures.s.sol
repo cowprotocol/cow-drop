@@ -5,6 +5,7 @@ import {Script} from "forge-std/Script.sol";
 
 import {DropExecutor} from "src/DropExecutor.sol";
 import {DropDelivery} from "src/bridge/DropDelivery.sol";
+import {ConvertHandler} from "src/handlers/ConvertHandler.sol";
 import {PaymentHandler} from "src/handlers/PaymentHandler.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
 import {IERC20Like} from "src/interfaces/IDropExternal.sol";
@@ -132,8 +133,122 @@ contract FixturesScript is Script {
         string[] memory hookPayments = new string[](1);
         hookPayments[0] = _hookPayment(executor, new PaymentHandler(executor));
 
-        string memory json = vm.serializeString(root, "hookPayments", hookPayments);
+        vm.serializeString(root, "hookPayments", hookPayments);
+
+        // And for the convert handler, whose orders also carry the pricer's signature over the price.
+        string[] memory hookConverts = new string[](1);
+        hookConverts[0] = _hookConvert(executor, new ConvertHandler(executor));
+
+        string memory json = vm.serializeString(root, "hookConverts", hookConverts);
         vm.writeJson(json, "./deployments/derivation-fixtures.json");
+    }
+
+    /// @dev A fixed key, so the SDK can sign the same digest and compare the bytes. Derived there from
+    ///      the same seed rather than written to the fixture, which would read as a leaked key.
+    uint256 internal constant PRICER_KEY = uint256(keccak256("cow-drop fixture pricer"));
+
+    /// @dev What one convert fixture carries between its helpers, which keeps each within the stack.
+    struct ConvertCase {
+        address owner;
+        bytes setupData;
+        address drop;
+        string prefix;
+        string suffix;
+        bytes staticInput;
+        bytes32 orderHash;
+        bytes32 digest;
+        bytes signature;
+        bytes offchainInput;
+    }
+
+    /// @dev An order the handler accepts, priced by the pricer's signature.
+    function _hookConvert(DropExecutor executor, ConvertHandler handler) internal returns (string memory) {
+        ConvertCase memory c;
+        (c.owner, c.setupData,) = _case(3);
+        c.drop = executor.dropOf(c.owner, c.setupData);
+        c.prefix = '{"appCode":"cow-drop","metadata":{"hooks":{"pre":[{"callData":"0x';
+        c.suffix = string.concat(
+            '","gasLimit":"900000","target":"', vm.toString(HOOK_PAYMENT_TARGET), '"}]}},"version":"1.1.0"}'
+        );
+        c.staticInput = _convertStaticInput(c);
+        LibCowOrder.Data memory order = _convertOrder(c);
+
+        bytes32 domain = keccak256("domain");
+        c.orderHash = LibCowOrder.hash(order, domain);
+        c.digest = handler.priceDigest(c.drop, c.orderHash);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(PRICER_KEY, c.digest);
+        c.signature = abi.encodePacked(r, s, v);
+        c.offchainInput = abi.encode(abi.encode(c.owner, c.setupData), c.signature);
+
+        vm.mockCall(HOOK_SELL_TOKEN, abi.encodeCall(IERC20Like.balanceOf, (c.drop)), abi.encode(HOOK_BALANCE));
+        handler.verify(c.drop, address(0), c.orderHash, domain, bytes32(0), c.staticInput, c.offchainInput, order);
+
+        return _serializeConvert(c, executor, handler, order);
+    }
+
+    function _convertStaticInput(ConvertCase memory c) internal pure returns (bytes memory) {
+        return abi.encode(
+            ConvertHandler.Data({
+                buyToken: address(0xB111),
+                receiver: address(0xBEEF),
+                owner: c.owner,
+                pricer: vm.addr(PRICER_KEY),
+                validitySeconds: 1800,
+                strict: false,
+                appData: keccak256("appData"),
+                appDataPrefix: bytes(c.prefix),
+                appDataSuffix: bytes(c.suffix)
+            })
+        );
+    }
+
+    function _convertOrder(ConvertCase memory c) internal pure returns (LibCowOrder.Data memory) {
+        string memory hook =
+            vm.toString(abi.encodeCall(PaymentSteps.activatePayment, (c.owner, c.setupData, HOOK_SELL_TOKEN)));
+        return LibCowOrder.Data({
+            sellToken: IERC20(HOOK_SELL_TOKEN),
+            buyToken: IERC20(address(0xB111)),
+            receiver: address(0xBEEF),
+            sellAmount: HOOK_BALANCE,
+            buyAmount: 97e18,
+            validTo: uint32(HOOK_TIMESTAMP + 1800),
+            appData: keccak256(
+                bytes(string.concat('{"appCode":"cow-drop","metadata":{"hooks":{"pre":[{"callData":"', hook, c.suffix))
+            ),
+            feeAmount: 0,
+            kind: Orders.KIND_SELL,
+            partiallyFillable: false,
+            sellTokenBalance: Orders.BALANCE_ERC20,
+            buyTokenBalance: Orders.BALANCE_ERC20 // gitleaks:allow (balance-kind constant, not a secret)
+        });
+    }
+
+    function _serializeConvert(
+        ConvertCase memory c,
+        DropExecutor executor,
+        ConvertHandler handler,
+        LibCowOrder.Data memory order
+    ) internal returns (string memory) {
+        string memory obj = "hookConvert0";
+        vm.serializeString(obj, "name", "any token, priced by the pricer");
+        vm.serializeAddress(obj, "executor", address(executor));
+        vm.serializeAddress(obj, "handler", address(handler));
+        vm.serializeUint(obj, "chainId", block.chainid);
+        vm.serializeAddress(obj, "hookTarget", HOOK_PAYMENT_TARGET);
+        vm.serializeAddress(obj, "owner", c.owner);
+        vm.serializeBytes(obj, "setupData", c.setupData);
+        vm.serializeAddress(obj, "drop", c.drop);
+        vm.serializeAddress(obj, "pricer", vm.addr(PRICER_KEY));
+        vm.serializeString(obj, "appDataPrefix", c.prefix);
+        vm.serializeString(obj, "appDataSuffix", c.suffix);
+        vm.serializeBytes(obj, "staticInput", c.staticInput);
+        vm.serializeBytes32(obj, "orderHash", c.orderHash);
+        vm.serializeBytes32(obj, "priceDigest", c.digest);
+        vm.serializeBytes(obj, "priceSignature", c.signature);
+        vm.serializeBytes(obj, "offchainInput", c.offchainInput);
+        vm.serializeUint(obj, "timestamp", HOOK_TIMESTAMP);
+        vm.serializeUint(obj, "balance", HOOK_BALANCE);
+        return vm.serializeString(obj, "order", _serializeOrder(string.concat(obj, "order"), order));
     }
 
     uint256 internal constant HOOK_TIMESTAMP = 1_800_000_123;

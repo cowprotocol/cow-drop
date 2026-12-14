@@ -91,6 +91,13 @@ the order, built with `buildHookPaymentOrder`. The latch is per token, as for a 
 still takes a transaction: a payment made in `buyToken` itself has no order to carry the activation,
 so it is forwarded by activating, under the ordinary policy.
 
+A `convertViaHook` recipe is priced as a convert drop is (a sell quote less `convertHaircutBps`), and
+the order is built with `buildHookConvertOrder`. The handler only takes a minimum its pricer signed, so
+the keeper signs with its payer key (`signPrice`); registration already refuses a convert drop whose
+pricer is someone else. An arrival in `buyToken` is forwarded by transaction, as for a payment. With
+`native` set, native is polled and folded into the wrapper as for a convert drop, and the order always
+carries the hook, since only the hook wraps it.
+
 ## Payment drops
 
 A `payment` recipe — "pay me `buyAmount` of `buyToken`, in any token" — names no sell token, so the
@@ -197,9 +204,10 @@ registry. `/v1/events` refuses an unfiltered stream for the same reason.
   **aggregate**: everything one owner is waiting on, and how much is in each.
 - **Except to the owner.** `POST /v1/drops/export` returns the recipe and its appData documents to
   whoever proves control of the address the recipe names, with an EIP-712 signature bound to this
-  keeper's payer and good for minutes. Both concerns above are concerns about *other people*: the owner
-  can already read their own intent and already activate their own drop. See the SDK's
-  `recipeExport.ts`.
+  keeper's payer and good for minutes. It names no chain, so one signature serves every chain the same
+  payer runs, once each; version 1, which named the chain, is still accepted. Both concerns above are
+  concerns about *other people*: the owner can already read their own intent and already activate their
+  own drop. See the SDK's `recipeExport.ts`.
 
 ## Money
 
@@ -336,6 +344,9 @@ pinning.
   its own RPC, store, budget, nonce and cursor, and is served under its own network name (`/xdai/v1/…`,
   see `src/multiChain.ts`). A recipe sent to the wrong chain's routes is a 422 rather than something stored
   and never looked at. A chain's ticks and failures stay its own; only a crash of the process stops them all.
+  Events are the exception, merged onto one stream at `/v1/events` so a browser spends one connection on
+  them: a `drop` there is `<chainId>:<address>`, and an `id:` holds every chain's position (`100:42,8453:7`)
+  for `Last-Event-ID` to resume each.
 - **One process per key.** Two keepers sharing a key would read the same nonce and stall each other. One
   process sharing the key across chains is fine — the nonce is per chain.
 - **The keeper cannot hold the moment exclusively.** A user may hit Activate mid-flight; the simulation

@@ -21,7 +21,7 @@ import { DEFAULT_POLICY } from './policy.js'
 import { orderBookPaymentQuoter, orderBookPrices } from './revenue.js'
 import { createMultiChainServer, type ChainMount } from './multiChain.js'
 import type { SignatureVerifier } from './export.js'
-import { createKeeperHandler, ROUTES } from './server.js'
+import { createKeeperHandler, dropSnapshots, ROUTES } from './server.js'
 import { fileStore, memoryStore, utcDay, type KeeperStore } from './store.js'
 import type { DropStatus, SubsidyPolicy } from './types.js'
 import { knownAppDataDocument } from '@cowprotocol/cow-drop-sdk'
@@ -172,6 +172,8 @@ async function startChain(options: ChainKeeperOptions, account: PrivateKeyAccoun
     prices: orderBookPrices(orderBook),
     quoter: orderBookPaymentQuoter(orderBook),
     orderBook,
+    // The payer is the pricer a convert drop names for this keeper, so it signs a gasless one's prices.
+    signPrice: (typedData) => account.signTypedData(typedData),
     pollIntervalMs,
     dryRun,
     logger,
@@ -231,7 +233,13 @@ async function startChain(options: ChainKeeperOptions, account: PrivateKeyAccoun
   })
 
   return {
-    mount: { chainId, network, handler, loops } satisfies ChainMount,
+    mount: {
+      chainId,
+      network,
+      handler,
+      loops,
+      stream: { events, snapshot: dropSnapshots({ store, chainId }) },
+    } satisfies ChainMount,
     run: (signal: AbortSignal) =>
       Promise.all([keeper.run(signal), watchTower.run(signal)]).then(() => undefined),
     report: async () => {

@@ -1,4 +1,8 @@
-import { RECIPE_EXPORT_MAX_WINDOW_SECONDS, recipeExportTypedData } from '@cowprotocol/cow-drop-sdk'
+import {
+  RECIPE_EXPORT_MAX_WINDOW_SECONDS,
+  recipeExportTypedData,
+  recipeExportTypedDataV1,
+} from '@cowprotocol/cow-drop-sdk'
 import { describe, expect, it } from 'vitest'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { verifyTypedData, type Address, type Hex } from 'viem'
@@ -34,7 +38,7 @@ function request(overrides: Partial<Parameters<typeof recipeExportTypedData>[0]>
 }
 
 async function sign(req: ReturnType<typeof request>, key = owner) {
-  return key.signTypedData(recipeExportTypedData(req, CHAIN_ID))
+  return key.signTypedData(recipeExportTypedData(req))
 }
 
 async function storeWith(ownerAddress: Address) {
@@ -116,6 +120,29 @@ describe('exportRecipes', () => {
 
     expect((await exportRecipes(input)).ok).toBe(true)
     expect(await exportRecipes(input)).toMatchObject({ ok: false, error: 'replayed' })
+  })
+
+  it('serves one signature on each chain the keeper runs, once on each', async () => {
+    const req = request()
+    const signature = await sign(req)
+    const gnosis = { store: await storeWith(owner.address), nonces: createNonceLog() }
+    const polygon = { store: memoryStore(), nonces: createNonceLog() }
+    await polygon.store.put(registered({ recipe: recipeJson({ owner: owner.address }), chainId: 137 }))
+    const at = (chain: typeof gnosis, chainId: number) =>
+      exportRecipes({ request: req, signature, ...chain, chainId, keeper: KEEPER, verify, now: NOW })
+
+    expect((await at(gnosis, CHAIN_ID)).ok).toBe(true)
+    expect((await at(polygon, 137)).ok).toBe(true)
+    expect(await at(gnosis, CHAIN_ID)).toMatchObject({ ok: false, error: 'replayed' })
+  })
+
+  it('still accepts a version 1 signature, which binds this chain', async () => {
+    const req = request()
+    expect((await run(req, await owner.signTypedData(recipeExportTypedDataV1(req, CHAIN_ID)))).ok).toBe(true)
+
+    const elsewhere = request({ nonce: `0x${'22'.repeat(32)}` })
+    const signature = await owner.signTypedData(recipeExportTypedDataV1(elsewhere, 137))
+    expect(await run(elsewhere, signature)).toMatchObject({ ok: false, error: 'bad-signature' })
   })
 
   it('does not return another account’s drops', async () => {

@@ -8,3 +8,9 @@ useDefault = true
 description = "CoW order balance-source fields"
 regexTarget = "line"
 regexes = ['''(?i)(buy|sell)TokenBalance''']
+
+# A 20-byte address is public, but under a name like `tokenSteps` or `inputToken` the default rule reads
+# it as a key. Exactly 40 hex digits, so a 32-byte private key still matches.
+[[allowlists]]
+description = "EVM addresses"
+regexes = ['''^0x[0-9a-fA-F]{40}$''']

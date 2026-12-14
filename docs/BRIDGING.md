@@ -1,7 +1,8 @@
 # Bridging into a drop
 
 How money gets from another chain into a drop, and why there is a contract in the middle. For the
-design of drops themselves see [DESIGN.md](DESIGN.md).
+design of drops themselves see [DESIGN.md](DESIGN.md). For sending money out, see
+[Bridging out of a drop](#bridging-out-of-a-drop).
 
 A drop address is a hash commitment to a recipe, which means **it works as a destination before it
 exists as a contract**. You can send money to it and the recipe spends whatever turns up later.
@@ -147,3 +148,43 @@ payload, and `sendableTransaction()` is the only route from a quote to a wallet.
 **Recommendation: C, if atomic is worth keeping.** A contract holding other people's money in transit
 should have self-contained correctness. B is the fallback. Either way, promoting a bridge to `observed`
 should come from watching a real fill.
+
+## Bridging out of a drop
+
+`BridgeSteps` sends a drop's whole balance to another chain: `bridgeAcross` deposits into Across for
+a committed share of it on the other side, `bridgeCctp` burns USDC through CCTP v2. A recipe that
+bridges is a **bridge drop**, and `swapIntoDrop` in the SDK puts a swap in front of one (`swapThenBridge`
+does it for you):
+
+```mermaid
+flowchart LR
+    F["Funds arrive"] --> S["Swap drop"]
+    S -->|"order, receiver = bridge drop<br/>post-hook: activate(bridge recipe)"| B["Bridge drop"]
+    B -->|"bridgeAcross / bridgeCctp"| D["Recipient,<br/>other chain"]
+    F2["Already the<br/>bridged token"] --> B
+```
+
+- **Only bridging.** When funds already arrive in the bridged token there is no swap drop, and the
+  bridge drop is the address to fund. Each arrival then needs an `activate` transaction, from the
+  keeper or anyone.
+- **Gasless bridging.** Or `activateOnArrival` puts a drop in front that takes the arrivals and places
+  a same-token order (USDC for USDC) paying the bridge drop. The order only moves the tokens; the
+  solver runs the post-hook and takes its gas out of them, bounded by the limit price. It works for
+  any drop that runs on activation, not only a bridge drop.
+- **The solver bridges.** The swap's orders carry `activate(owner, bridgeRecipe)` as a post-hook. It
+  is a fixed call, so it sits in the appData the swap recipe commits to, with no handler change.
+- **The keeper is the fallback.** A solver may skip a post-hook, leaving the tokens in the bridge drop.
+  Registered with the keeper, it is activated like any other drop.
+- **Across's ratio is the fee.** The relayer delivers exactly the committed share and keeps the rest:
+  0.999 pays 0.1% on every transfer, while Across quoted about 0.01–0.02% on 2026-12-10. Too tight,
+  and nobody fills it.
+- **Refunds run again.** An Across deposit nobody fills by its deadline is refunded to the bridge drop,
+  which is reusable. Give it a `requireMinBalance` floor, or a balance too small to pay a relayer
+  goes round forever.
+- **CCTP's mint is paid for, or relayed.** With `maxForwardFee`, Circle's Forwarding Service submits
+  the mint and keeps the whole cap, spending what gas does not need as a priority fee. Both fees come
+  from `https://iris-api.circle.com/v2/burn/USDC/fees/{source}/{destination}?forward=true`:
+  `forwardFee` for `maxForwardFee` (about 0.05 USDC into an L2 and 0.94 into Ethereum on 2026-12-10),
+  and `minimumFee` at threshold 1000 for a fast transfer's `maxFeeBps`. Set the drop's
+  `requireMinBalance` well above the cap: below it the step waits for more. At zero, anyone may relay
+  the mint with `receiveMessage` and the public attestation; the keeper does not do that today.

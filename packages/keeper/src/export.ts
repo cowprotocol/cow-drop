@@ -5,6 +5,7 @@ import {
   RECIPE_EXPORT_MAX_WINDOW_SECONDS,
   RECIPE_EXPORT_SCOPE_ALL,
   recipeExportTypedData,
+  recipeExportTypedDataV1,
   type RecipeExportRequest,
 } from '@cowprotocol/cow-drop-sdk'
 
@@ -43,7 +44,7 @@ export type ExportResult =
 /** Verifies a typed-data signature for `owner`. EOA or ERC-1271 — the caller decides how. */
 export type SignatureVerifier = (input: {
   owner: Address
-  typedData: ReturnType<typeof recipeExportTypedData>
+  typedData: ReturnType<typeof recipeExportTypedData> | ReturnType<typeof recipeExportTypedDataV1>
   signature: Hex
 }) => Promise<boolean>
 
@@ -122,7 +123,10 @@ export async function exportRecipes(input: ExportInput): Promise<ExportResult> {
     return { ok: false, error: 'invalid-request', message: '`scope` must be `all` or a drop address' }
   }
 
-  const verified = await verify({ owner: request.owner, typedData: recipeExportTypedData(request, chainId), signature })
+  // Version 2 names no chain; version 1, from pages built before it, names this one.
+  const verified =
+    (await verify({ owner: request.owner, typedData: recipeExportTypedData(request), signature })) ||
+    (await verify({ owner: request.owner, typedData: recipeExportTypedDataV1(request, chainId), signature }))
   if (!verified) {
     return { ok: false, error: 'bad-signature', message: 'the signature does not come from `owner`' }
   }

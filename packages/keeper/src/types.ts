@@ -35,6 +35,8 @@ export type PolicyRefusal =
   | 'denylisted'
   | 'not-allowlisted'
   | 'cost-too-high'
+  /** A contract the recipe runs is not deployed on this chain yet. Re-simulated until it is. */
+  | 'contract-missing'
   | 'fee-cap-exceeded'
   | 'daily-budget-exhausted'
   | 'owner-budget-exhausted'

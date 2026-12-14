@@ -54,6 +54,12 @@ export interface SavedDrop {
    * is being watched; see `readKeeperDrop`.
    */
   keeper?: { url: string; registeredAt: number }
+  /**
+   * The appData documents the recipe commits to beyond cow-drop's own, such as a post-hook that
+   * activates the drop it pays. Only their hashes are in the recipe, and the keeper needs the documents
+   * to post its orders, so handing it over from the list needs them kept here.
+   */
+  appDataDocuments?: string[]
 }
 
 /** The saved drops, or none. A corrupt entry reads as empty rather than throwing. */
@@ -85,11 +91,16 @@ export function listDrops(): SavedDrop[] {
 }
 
 /** Save a recipe, replacing any earlier entry for the same drop. Returns the stored record. */
-export function saveDrop(params: { address: Address; recipe: DropRecipeJson }): SavedDrop {
+export function saveDrop(params: {
+  address: Address
+  recipe: DropRecipeJson
+  appDataDocuments?: readonly string[]
+}): SavedDrop {
   const now = Date.now()
   const existing = read().find(
     (drop) => drop.address.toLowerCase() === params.address.toLowerCase() && drop.chainId === params.recipe.chainId,
   )
+  const appDataDocuments = params.appDataDocuments?.length ? [...params.appDataDocuments] : existing?.appDataDocuments
 
   const record: SavedDrop = {
     address: params.address,
@@ -99,6 +110,9 @@ export function saveDrop(params: { address: Address; recipe: DropRecipeJson }): 
     // Kept from the earlier entry, so re-saving does not rewrite when the drop was created.
     savedAt: existing?.savedAt ?? now,
     updatedAt: now,
+    // Same address, same recipe: a re-save on copy or share does not undo having sent it.
+    ...(existing?.keeper ? { keeper: existing.keeper } : {}),
+    ...(appDataDocuments ? { appDataDocuments } : {}),
   }
 
   const others = read().filter(
