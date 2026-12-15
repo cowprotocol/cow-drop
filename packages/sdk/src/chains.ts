@@ -49,7 +49,7 @@ export interface DropChain {
  * handler and `CurrentBlockTimestampFactory` are all present at their usual addresses on every chain
  * listed here, so there is nothing to warn about and the flag is gone.
  */
-export const DROP_CHAINS: readonly DropChain[] = [
+export const DROP_CHAINS = [
   { chainId: DropChainId.MAINNET, name: 'Ethereum', network: 'mainnet' },
   { chainId: DropChainId.GNOSIS_CHAIN, name: 'Gnosis', network: 'xdai' },
   { chainId: DropChainId.ARBITRUM_ONE, name: 'Arbitrum One', network: 'arbitrum_one' },
@@ -60,7 +60,10 @@ export const DROP_CHAINS: readonly DropChain[] = [
   { chainId: DropChainId.POLYGON, name: 'Polygon', network: 'polygon' },
   { chainId: DropChainId.AVALANCHE, name: 'Avalanche', network: 'avalanche' },
   { chainId: DropChainId.SEPOLIA, name: 'Sepolia', network: 'sepolia' },
-]
+] as const satisfies readonly DropChain[]
+
+/** A chain in `DROP_CHAINS`. Key a per-chain table by it to get a compile error when a chain is added. */
+export type SupportedDropChainId = (typeof DROP_CHAINS)[number]['chainId']
 
 /**
  * Lens (232) is deliberately absent despite having ComposableCoW: CoW's token list carries no tokens

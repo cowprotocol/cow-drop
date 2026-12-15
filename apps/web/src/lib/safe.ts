@@ -1,3 +1,4 @@
+import type { SupportedDropChainId } from '@cowprotocol/cow-drop-sdk'
 import { BaseError, decodeErrorResult, getAddress, parseAbi, type Address, type Hex } from 'viem'
 
 import { getPublicClient } from './chain.js'
@@ -37,11 +38,8 @@ export async function readOwnerWallet(chainId: number, owner: Address): Promise<
   }
 }
 
-/**
- * Safe's EIP-3770 short names, as Safe's config service lists them. Only the chains cow-drop runs on;
- * a chain missing here gets no link and the file still works.
- */
-const SAFE_SHORT_NAMES: Record<number, string> = {
+/** Safe's EIP-3770 short names, as Safe's config service lists them. Every chain in `DROP_CHAINS` needs one. */
+const SAFE_SHORT_NAMES: Partial<Record<number, string>> = {
   1: 'eth',
   56: 'bnb',
   100: 'gno',
@@ -52,7 +50,7 @@ const SAFE_SHORT_NAMES: Record<number, string> = {
   43114: 'avax',
   59144: 'linea',
   11155111: 'sep',
-}
+} satisfies Record<SupportedDropChainId, string>
 
 const TX_BUILDER_URL = 'https://apps-portal.safe.global/tx-builder/'
 
