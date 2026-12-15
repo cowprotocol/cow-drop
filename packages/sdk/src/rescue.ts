@@ -230,6 +230,8 @@ export function buildOwnerSweepTx(params: {
   to: Address
   tokens: Address[]
   revoke?: RevokeTargets
+  /** Run as the drop after the revocations and before the sweep, so the sweep picks up what they free. */
+  extraCalls?: DropCall[]
 }): EvmCall {
   return buildOwnerExecuteTx({
     drop: params.drop,
@@ -244,21 +246,27 @@ export interface RevokeTargets {
 }
 
 /**
- * Revocations first, then the sweep.
+ * Revocations first, then the extra calls, then the sweep.
  *
- * Ordering is cosmetic — the whole thing is one transaction — but retiring the order before taking the
- * money is the order a person would describe, and it reads that way in a simulation trace.
+ * Retiring the order before taking the money is the order a person would describe. The extra calls go
+ * before the sweep so that whatever they release (an unwrap, a withdrawal) is swept with the rest.
  */
 function buildRescueCalls(params: {
   deployment: Pick<DropDeployment, 'tokenSteps' | 'composableCow' | 'settlement'>
   to: Address
   tokens: Address[]
   revoke?: RevokeTargets
+  extraCalls?: DropCall[]
 }): DropCall[] {
-  return [
+  const calls = [
     ...buildRevokeCalls({ deployment: params.deployment, ...(params.revoke ?? {}) }),
-    ...buildSweepCalls({ deployment: params.deployment, to: params.to, tokens: params.tokens }),
+    ...(params.extraCalls ?? []),
+    ...(params.tokens.length > 0
+      ? buildSweepCalls({ deployment: params.deployment, to: params.to, tokens: params.tokens })
+      : []),
   ]
+  if (calls.length === 0) throw new Error('nothing to do: pass tokens to sweep or calls to run')
+  return calls
 }
 
 /**
@@ -279,6 +287,8 @@ export function buildRescueForState(params: {
    * which is only right when you know there is nothing outstanding.
    */
   revoke?: RevokeTargets
+  /** Run as the drop after the revocations and before the sweep, so the sweep picks up what they free. */
+  extraCalls?: DropCall[]
 }): { tx: EvmCall; path: 'without-setup' | 'owner-execute' } {
   const calls = buildRescueCalls(params)
 

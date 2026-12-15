@@ -1,10 +1,11 @@
 import {
-  buildDeployOnlyTx,
   buildOwnerSweepTx,
   buildRescueForState,
+  buildRescueTx,
   compileRecipe,
   DROP_CHAINS,
   getDeployment,
+  type DropCall,
   type DropRecipeJson,
   type EvmCall,
 } from '@cowprotocol/cow-drop-sdk'
@@ -16,6 +17,7 @@ import { readDropOwner, readNativeBalance, readTokenBalance } from '../lib/drop.
 import { readOwnerWallet, safeSetupLink, type OwnerWallet } from '../lib/safe.js'
 import { listDrops } from '../lib/storage.js'
 import { fetchTokenList, findToken, type TokenInfo } from '../lib/tokenList.js'
+import { CallBuilder } from '../components/CallBuilder.js'
 import { ChainLogo } from '../components/ChainLogo.js'
 import { Section } from '../components/Section.js'
 import { Select, type SelectOption } from '../components/Select.js'
@@ -123,6 +125,8 @@ export function RecoverTab({
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  /** Calls to run as the drop before the sweep, in this order. */
+  const [extraCalls, setExtraCalls] = useState<{ call: DropCall; label: string }[]>([])
 
   /**
    * The chosen drop, and the chain to act on it: the saved record's, the builder's (a loaded recipe is
@@ -227,6 +231,7 @@ export function RecoverTab({
     setDeployed(null)
     setResult(null)
     setSafeKind('recover')
+    setExtraCalls([])
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen?.address, chosen?.chainId])
@@ -327,6 +332,7 @@ export function RecoverTab({
   // Blank sends to the owner, which is the connected account whenever this page sends it itself.
   const recipient = isAddress(to) ? (to as Address) : owner
   const anythingToRecover = holdings.some((row) => selected.includes(row.token) && (row.balance ?? 0n) > 0n)
+  const calls = extraCalls.map((extra) => extra.call)
   /** An undeployed drop has to be deployed first, and only its recipe can do that. */
   const needsRecipe = deployed === false
   const blocked = needsRecipe && !chosen?.known
@@ -338,7 +344,8 @@ export function RecoverTab({
     if (kind === 'deploy') {
       if (!chosen.known) throw new Error('Deploying without the recipe needs the recipe.')
       const compiled = compileRecipe(chosen.known.recipe)
-      return buildDeployOnlyTx({ deployment: compiled.deployment, owner: compiled.owner, setupData: compiled.setupData })
+      // With no calls this is `buildDeployOnlyTx`.
+      return buildRescueTx({ deployment: compiled.deployment, owner: compiled.owner, setupData: compiled.setupData, calls })
     }
     if (chosen.known) {
       const compiled = compileRecipe(chosen.known.recipe)
@@ -350,9 +357,16 @@ export function RecoverTab({
         to: recipient,
         tokens: selected,
         deployed: deployed === true,
+        extraCalls: calls,
       }).tx
     }
-    return buildOwnerSweepTx({ deployment: getDeployment(chosen.chainId), drop: chosen.address, to: recipient, tokens: selected })
+    return buildOwnerSweepTx({
+      deployment: getDeployment(chosen.chainId),
+      drop: chosen.address,
+      to: recipient,
+      tokens: selected,
+      extraCalls: calls,
+    })
   }
 
   const send = async (kind: TxKind) => {
@@ -378,7 +392,9 @@ export function RecoverTab({
   const safeTx = ((): { ok: true; value: EvmCall } | { ok: false; reason: string } => {
     if (!handOff || !chosen) return { ok: false, reason: '' }
     if (blocked) return { ok: false, reason: 'This drop needs its recipe first.' }
-    if (safeKind === 'recover' && !anythingToRecover) return { ok: false, reason: 'Nothing ticked holds a balance.' }
+    if (safeKind === 'recover' && !anythingToRecover && calls.length === 0) {
+      return { ok: false, reason: 'Nothing ticked holds a balance.' }
+    }
     try {
       return { ok: true, value: buildTx(safeKind) }
     } catch (cause) {
@@ -386,6 +402,7 @@ export function RecoverTab({
     }
   })()
 
+  const callsNote = calls.length === 0 ? '' : `, with ${calls.length} extra call${calls.length === 1 ? '' : 's'}`
   const explorer = chosen ? blockExplorer(chosen.chainId) : null
 
   return (
@@ -535,6 +552,51 @@ export function RecoverTab({
               </label>
             </div>
 
+            {extraCalls.length > 0 && (
+              <table className="share-table">
+                <tbody>
+                  {extraCalls.map(({ call, label }, index) => (
+                    <tr key={index}>
+                      <td>
+                        <code>{label}</code>
+                        <div className="hint">
+                          on {short(call.target)}
+                          {call.value > 0n && ` · ${formatUnits(call.value, 18)} native`}
+                          {call.isDelegateCall && ' · delegatecall'}
+                          {call.allowFailure && ' · may revert'}
+                        </div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="link"
+                          aria-label={`Remove call ${index + 1}`}
+                          onClick={() => setExtraCalls((prev) => prev.filter((_, at) => at !== index))}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            <details className="subsection">
+              <summary>Add a call from the drop</summary>
+              <CallBuilder
+                addLabel="Add call"
+                valueHint="Paid from the drop’s native balance."
+                onAdd={(call, label) => setExtraCalls((prev) => [...prev, { call, label }])}
+                onError={(message) => onError?.(message)}
+              >
+                <p className="hint">
+                  Calls run as the drop, in this order, before the sweep: whatever they free is swept
+                  with the rest.
+                </p>
+              </CallBuilder>
+            </details>
+
             {handOff && owner ? (
               <>
                 {canDeployOnly && (
@@ -557,8 +619,8 @@ export function RecoverTab({
                   name={`${safeKind === 'deploy' ? 'Deploy' : 'Recover'} ${chosen.known?.label || short(chosen.address)}`}
                   description={
                     safeKind === 'deploy'
-                      ? `Deploys cow-drop ${chosen.address} without running its recipe.`
-                      : `Sweeps cow-drop ${chosen.address} to ${recipient ?? owner}.`
+                      ? `Deploys cow-drop ${chosen.address} without running its recipe${callsNote}.`
+                      : `Sweeps cow-drop ${chosen.address} to ${recipient ?? owner}${callsNote}.`
                   }
                   fileName={`${safeKind === 'deploy' ? 'deploy' : 'recover'}-${chosen.address.slice(0, 10).toLowerCase()}.json`}
                   tx={safeTx}
@@ -573,7 +635,7 @@ export function RecoverTab({
               <div className="actions">
                 <button
                   onClick={() => void send('recover')}
-                  disabled={busy || loading || !isOwner || blocked || !anythingToRecover}
+                  disabled={busy || loading || !isOwner || blocked || (!anythingToRecover && calls.length === 0)}
                 >
                   {busy ? 'Recovering…' : 'Recover funds'}
                 </button>

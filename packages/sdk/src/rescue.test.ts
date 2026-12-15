@@ -1,4 +1,4 @@
-import { decodeFunctionData, toFunctionSelector } from 'viem'
+import { decodeFunctionData, parseAbi, toFunctionSelector } from 'viem'
 import type { Address } from 'viem'
 import { describe, expect, it } from 'vitest'
 
@@ -14,6 +14,7 @@ import {
   buildSweepCalls,
 } from './rescue.js'
 import { swapOnArrival } from './templates.js'
+import type { DropCall } from './types.js'
 
 const OWNER: Address = '0x1111111111111111111111111111111111111111'
 const WXDAI: Address = '0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d'
@@ -190,6 +191,54 @@ describe('buildRevokeCalls', () => {
     expect(composableAt).toBeLessThan(sweepAt)
   })
 })
+
+describe('extra calls', () => {
+  const deployment = compiled.deployment
+  const extra: DropCall = {
+    target: '0x3333333333333333333333333333333333333333',
+    value: 5n,
+    callData: '0xdeadbeef',
+    allowFailure: true,
+    isDelegateCall: false,
+  }
+  const common = {
+    deployment,
+    owner: OWNER,
+    setupData: compiled.setupData,
+    drop: compiled.address,
+    to: OWNER,
+  }
+
+  it('run after the revocations and before the sweep', () => {
+    const { tx } = buildRescueForState({
+      ...common,
+      tokens: [WXDAI],
+      deployed: false,
+      revoke: { conditionalOrderHashes: [`0x${'11'.repeat(32)}`] },
+      extraCalls: [extra],
+    })
+    const { args } = decodeFunctionData({ abi: COW_SHED_EXECUTOR_FACTORY_ABI, data: tx.data })
+    const calls = args?.[5] as readonly DropCall[]
+
+    expect(calls.map((call) => call.target)).toEqual([deployment.composableCow, extra.target, deployment.tokenSteps])
+    expect(calls[1]).toEqual(extra)
+  })
+
+  it('can run without a sweep', () => {
+    const tx = buildOwnerSweepTx({ ...common, tokens: [], extraCalls: [extra] })
+    const { args } = decodeFunctionData({ abi: TRUSTED_EXECUTE_ABI, data: tx.data })
+
+    expect(args[0]).toEqual([extra])
+  })
+
+  it('leave a rescue with nothing to do refused', () => {
+    expect(() => buildRescueForState({ ...common, tokens: [], deployed: true })).toThrow(/nothing to do/)
+  })
+})
+
+const TRUSTED_EXECUTE_ABI = parseAbi([
+  'function trustedExecuteHooks((address target, uint256 value, bytes callData, bool allowFailure, bool isDelegateCall)[] calls)',
+])
 
 const COMPOSABLE_COW_ABI = [
   {

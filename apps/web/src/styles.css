@@ -1461,14 +1461,14 @@ button.danger:hover:not(:disabled) {
   color: var(--warn);
 }
 
-/* --- custom step builder -------------------------------------------------- */
+/* --- call builder --------------------------------------------------------- */
 
-.step-builder {
+.call-builder {
   display: grid;
   gap: 0.6rem;
 }
 
-.step-builder label.inline {
+.call-builder label.inline {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -1476,7 +1476,7 @@ button.danger:hover:not(:disabled) {
   font-size: 0.85rem;
 }
 
-.step-builder label.inline input {
+.call-builder label.inline input {
   width: auto;
 }
 
@@ -1497,8 +1497,8 @@ button.danger:hover:not(:disabled) {
 }
 
 /* Name and solidity type on one line, so an argument reads as a single label. */
-.step-builder .arg-label,
-.step-builder .arg-label .hint {
+.call-builder .arg-label,
+.call-builder .arg-label .hint {
   display: inline;
 }
 
