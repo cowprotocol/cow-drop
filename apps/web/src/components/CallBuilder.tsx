@@ -63,7 +63,8 @@ export function CallBuilder({
 
     let wei: bigint
     try {
-      wei = BigInt(value.trim() || '0')
+      // cow-shed sends no value with a delegatecall, so none is recorded for one.
+      wei = delegate ? 0n : BigInt(value.trim() || '0')
     } catch {
       return onError(`Native value is not a whole number of wei: ${value}`)
     }
@@ -144,9 +145,18 @@ export function CallBuilder({
 
           <label>
             Native value (wei)
-            <input value={value} spellCheck={false} onChange={(event) => setValue(event.target.value)} />
+            <input
+              value={delegate ? '0' : value}
+              disabled={delegate}
+              spellCheck={false}
+              onChange={(event) => setValue(event.target.value)}
+            />
           </label>
-          {valueHint && <p className="hint">{valueHint}</p>}
+          {delegate ? (
+            <p className="hint">A delegatecall carries no native value.</p>
+          ) : (
+            valueHint && <p className="hint">{valueHint}</p>
+          )}
 
           <label className="inline">
             <input type="checkbox" checked={allowFailure} onChange={(event) => setAllowFailure(event.target.checked)} />
