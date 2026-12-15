@@ -156,6 +156,13 @@ For when a drop's recipe can never succeed — funds arrived late, or a conditio
 All owner-only, none needing a signature. Prefer designing the recipe so rescue is unnecessary: a
 `requireTimeWindow` with a `notAfter`, or a deadline branch that lets the setup succeed trivially.
 
+When the owner is a Safe, it has to send the transaction itself:
+
+| | |
+|---|---|
+| `toSafeTxBuilderBatch({ chainId, safe, name, txs })` | A file for Safe's Transaction Builder holding any of the transactions above, with the checksum it checks on import. |
+| `safeTxBuilderChecksum(batch)` | That checksum, ported from the Transaction Builder. |
+
 ## Prices
 
 | | |
