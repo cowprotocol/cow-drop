@@ -333,6 +333,8 @@ export function RecoverTab({
   const recipient = isAddress(to) ? (to as Address) : owner
   const anythingToRecover = holdings.some((row) => selected.includes(row.token) && (row.balance ?? 0n) > 0n)
   const calls = extraCalls.map((extra) => extra.call)
+  /** What the recover transaction does: anything ticked is swept, even at zero, as the calls may fill it. */
+  const recoverLabel = calls.length === 0 ? 'Recover funds' : selected.length > 0 ? 'Run calls and recover' : 'Run calls'
   /** An undeployed drop has to be deployed first, and only its recipe can do that. */
   const needsRecipe = deployed === false
   const blocked = needsRecipe && !chosen?.known
@@ -378,7 +380,7 @@ export function RecoverTab({
       if ((await walletChainId()) !== chosen.chainId) await switchChain(chosen.chainId)
       const hash = await sendTransaction({ chainId: chosen.chainId, account, ...tx })
       await getPublicClient(chosen.chainId).waitForTransactionReceipt({ hash })
-      setResult({ ok: true, text: `${kind === 'deploy' ? 'Deployed' : 'Recovered'} in ${hash}` })
+      setResult({ ok: true, text: `${kind === 'deploy' ? 'Deployed' : calls.length > 0 ? 'Sent' : 'Recovered'} in ${hash}` })
       await load()
     } catch (cause) {
       if (isUserRejection(cause)) return
@@ -605,7 +607,7 @@ export function RecoverTab({
                       label="Transaction"
                       value={safeKind}
                       options={[
-                        { value: 'recover' as const, label: 'Recover funds', description: 'Deploy without the recipe and sweep, in one transaction' },
+                        { value: 'recover' as const, label: recoverLabel, description: 'Deploy without the recipe and sweep, in one transaction' },
                         { value: 'deploy' as const, label: 'Deploy shed only', description: 'Skip the recipe and leave an ordinary cow-shed' },
                       ]}
                       onChange={setSafeKind}
@@ -616,11 +618,13 @@ export function RecoverTab({
                   chainId={chosen.chainId}
                   owner={owner}
                   wallet={handOff}
-                  name={`${safeKind === 'deploy' ? 'Deploy' : 'Recover'} ${chosen.known?.label || short(chosen.address)}`}
+                  name={`${safeKind === 'deploy' ? 'Deploy shed only' : recoverLabel}: ${chosen.known?.label || short(chosen.address)}`}
                   description={
                     safeKind === 'deploy'
                       ? `Deploys cow-drop ${chosen.address} without running its recipe${callsNote}.`
-                      : `Sweeps cow-drop ${chosen.address} to ${recipient ?? owner}${callsNote}.`
+                      : selected.length > 0
+                        ? `Sweeps cow-drop ${chosen.address} to ${recipient ?? owner}${callsNote}.`
+                        : `Runs ${calls.length} call${calls.length === 1 ? '' : 's'} as cow-drop ${chosen.address}.`
                   }
                   fileName={`${safeKind === 'deploy' ? 'deploy' : 'recover'}-${chosen.address.slice(0, 10).toLowerCase()}.json`}
                   tx={safeTx}
@@ -637,7 +641,7 @@ export function RecoverTab({
                   onClick={() => void send('recover')}
                   disabled={busy || loading || !isOwner || blocked || (!anythingToRecover && calls.length === 0)}
                 >
-                  {busy ? 'Recovering…' : 'Recover funds'}
+                  {busy ? 'Sending…' : recoverLabel}
                 </button>
                 {deployed === false && chosen.known && (
                   <Tooltip
