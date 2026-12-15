@@ -1,26 +1,27 @@
-import type { DropStepJson } from '@cowprotocol/cow-drop-sdk'
-import { useMemo, useState } from 'react'
+import type { DropCall, DropStepJson } from '@cowprotocol/cow-drop-sdk'
+import { useMemo, useState, type ReactNode } from 'react'
 import { encodeFunctionData, isAddress, parseAbi, type Abi, type AbiFunction } from 'viem'
 
 /**
- * Build a step the registry does not cover, from an ABI.
- *
- * This emits a `raw` step, which is the escape hatch for calling anything from a drop. Two things are
- * worth knowing about what it can and cannot do:
- *
- * - Every argument here is a **literal**, committed into the drop address. So this cannot express
- *   anything that depends on the amount that arrives — that is what the typed steps are for, and it is
- *   the one thing `raw` structurally cannot do.
- * - A `delegatecall` runs the target's code *as the drop*, with full access to the shed's storage
- *   including the admin slot the owner's rescue depends on. It is a plain call by default and asks
- *   twice before it is not.
+ * Build a call from the drop, from an ABI: a recipe's `raw` step (see `rawStep`), or an extra call in a
+ * recovery. Every argument is a literal. A `delegatecall` runs the target's code *as the drop*, admin
+ * slot included, so it is a plain call by default and asks twice before it is not.
  */
-export function StepBuilder({
-  onAddStep,
+export function CallBuilder({
+  onAdd,
   onError,
+  addLabel,
+  valueHint,
+  children,
 }: {
-  onAddStep: (step: DropStepJson) => void
+  /** The call, and a short description of it for a list. */
+  onAdd: (call: DropCall, label: string) => void
   onError: (message: string) => void
+  addLabel: string
+  /** Under the value field. */
+  valueHint?: ReactNode
+  /** After the button: where the call goes. */
+  children?: ReactNode
 }) {
   const [signatures, setSignatures] = useState('function transfer(address to, uint256 amount)')
   const [selected, setSelected] = useState(0)
@@ -60,29 +61,33 @@ export function StepBuilder({
     if (!isAddress(target)) return onError(`Target is not an address: ${target || '(empty)'}`)
     if (delegate && !delegateConfirmed) return onError('Confirm the delegatecall warning first.')
 
+    let wei: bigint
     try {
+      // cow-shed sends no value with a delegatecall, so none is recorded for one.
+      wei = delegate ? 0n : BigInt(value.trim() || '0')
+    } catch {
+      return onError(`Native value is not a whole number of wei: ${value}`)
+    }
+
+    try {
+      const values = fn.inputs.map((_, index) => args[argKey(fn, index)] ?? '')
       const callData = encodeFunctionData({
         abi: parsed.functions as Abi,
         functionName: fn.name,
-        args: fn.inputs.map((input, index) => coerce(args[argKey(fn, index)] ?? '', input.type)),
+        args: fn.inputs.map((input, index) => coerce(values[index]!, input.type)),
       })
 
-      onAddStep({
-        type: 'raw',
-        target,
-        callData,
-        // Omitted when they are the defaults, so the recipe file stays readable.
-        ...(value !== '0' && value !== '' ? { value } : {}),
-        ...(allowFailure ? { allowFailure: true } : {}),
-        ...(delegate ? { isDelegateCall: true } : {}),
-      })
+      onAdd(
+        { target, callData, value: wei, allowFailure, isDelegateCall: delegate },
+        `${fn.name}(${values.map(brief).join(', ')})`,
+      )
     } catch (cause) {
       onError(`Could not encode the call: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
   }
 
   return (
-    <div className="step-builder">
+    <div className="call-builder">
       <label>
         ABI
         <textarea
@@ -140,16 +145,22 @@ export function StepBuilder({
 
           <label>
             Native value (wei)
-            <input value={value} spellCheck={false} onChange={(event) => setValue(event.target.value)} />
+            <input
+              value={delegate ? '0' : value}
+              disabled={delegate}
+              spellCheck={false}
+              onChange={(event) => setValue(event.target.value)}
+            />
           </label>
-          <p className="hint">
-            A literal, like every argument here. For “whatever arrived”, use the <code>wrapNative</code>{' '}
-            step.
-          </p>
+          {delegate ? (
+            <p className="hint">A delegatecall carries no native value.</p>
+          ) : (
+            valueHint && <p className="hint">{valueHint}</p>
+          )}
 
           <label className="inline">
             <input type="checkbox" checked={allowFailure} onChange={(event) => setAllowFailure(event.target.checked)} />
-            Let the recipe continue if this call reverts
+            Carry on if this call reverts
           </label>
 
           <label className="inline">
@@ -184,17 +195,33 @@ export function StepBuilder({
 
           <div className="actions">
             <button onClick={add} disabled={!fn || (delegate && !delegateConfirmed)}>
-              Add step
+              {addLabel}
             </button>
           </div>
-          <p className="hint">
-            The step is appended to the recipe below, so the drop address changes. It will show up as an
-            unrecognised call above — only the registry’s steps can be named.
-          </p>
+          {children}
         </>
       )}
     </div>
   )
+}
+
+/** A call as a recipe's `raw` step, leaving out the defaults so the recipe file stays readable. */
+export function rawStep(call: DropCall): DropStepJson {
+  return {
+    type: 'raw',
+    target: call.target,
+    callData: call.callData,
+    ...(call.value !== 0n ? { value: call.value.toString() } : {}),
+    ...(call.allowFailure ? { allowFailure: true } : {}),
+    ...(call.isDelegateCall ? { isDelegateCall: true } : {}),
+  }
+}
+
+/** An argument, short enough for a list. */
+function brief(raw: string): string {
+  const text = raw.trim()
+  if (isAddress(text)) return `${text.slice(0, 6)}…${text.slice(-4)}`
+  return text.length > 18 ? `${text.slice(0, 16)}…` : text
 }
 
 /** Stable per-function key, so switching functions cannot carry a value onto a different argument. */

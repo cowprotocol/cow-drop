@@ -153,6 +153,9 @@ For when a drop's recipe can never succeed — funds arrived late, or a conditio
 > whatever lands there next. Keep the hashes from the activation receipt alongside the recipe file — they
 > are the only way to retire the order later.
 
+`buildRescueForState` and `buildOwnerSweepTx` also take `extraCalls`: any `DropCall`s to run as the drop,
+after the revocations and before the sweep. With `extraCalls`, `tokens` may be empty.
+
 All owner-only, none needing a signature. Prefer designing the recipe so rescue is unnecessary: a
 `requireTimeWindow` with a `notAfter`, or a deadline branch that lets the setup succeed trivially.
 

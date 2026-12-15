@@ -86,7 +86,7 @@ import { writeHash } from '../lib/useRoute.js'
 import { TokenPicker } from '../components/TokenPicker.js'
 import { DropAddress } from '../components/DropAddress.js'
 import { RecipeJson } from '../components/RecipeJson.js'
-import { StepBuilder } from '../components/StepBuilder.js'
+import { CallBuilder, rawStep } from '../components/CallBuilder.js'
 import { TerminalPanel } from '../components/TerminalPanel.js'
 import { StepTable } from '../components/StepTable.js'
 import { DownstreamList } from '../components/DownstreamList.js'
@@ -2892,13 +2892,25 @@ export function RecipesTab({
                     amount that arrives.
                   </Tooltip>
                 </p>
-                <StepBuilder
-                  onAddStep={(step) => {
-                    setImported({ ...recipe, steps: [...recipe.steps, step] })
+                <CallBuilder
+                  addLabel="Add step"
+                  valueHint={
+                    <>
+                      A literal, like every argument here. For “whatever arrived”, use the{' '}
+                      <code>wrapNative</code> step.
+                    </>
+                  }
+                  onAdd={(call) => {
+                    setImported({ ...recipe, steps: [...recipe.steps, rawStep(call)] })
                     setError(null)
                   }}
                   onError={setError}
-                />
+                >
+                  <p className="hint">
+                    The step is appended to the recipe below, so the drop address changes. It will show up
+                    as an unrecognised call above — only the registry’s steps can be named.
+                  </p>
+                </CallBuilder>
               </Section>
 
               <Section title={<>6 &middot; Manually edit recipe</>} open={false} optional>
