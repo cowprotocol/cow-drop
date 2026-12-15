@@ -3,20 +3,25 @@ import {
   buildOwnerSweepTx,
   buildRescueForState,
   compileRecipe,
+  DROP_CHAINS,
   getDeployment,
+  type DropRecipeJson,
+  type EvmCall,
 } from '@cowprotocol/cow-drop-sdk'
 import { formatUnits, isAddress, type Address } from 'viem'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { chainLabel, blockExplorer, getPublicClient, isUserRejection, sendTransaction, switchChain, walletChainId } from '../lib/chain.js'
 import { readDropOwner, readNativeBalance, readTokenBalance } from '../lib/drop.js'
-import { listDrops, type SavedDrop } from '../lib/storage.js'
+import { readOwnerWallet, safeSetupLink, type OwnerWallet } from '../lib/safe.js'
+import { listDrops } from '../lib/storage.js'
 import { fetchTokenList, findToken, type TokenInfo } from '../lib/tokenList.js'
 import { ChainLogo } from '../components/ChainLogo.js'
 import { Section } from '../components/Section.js'
 import { Select, type SelectOption } from '../components/Select.js'
 import { TokenLogo } from '../components/TokenLogo.js'
 import { TokenPicker } from '../components/TokenPicker.js'
+import { SafeHandoff } from '../components/SafeHandoff.js'
 import { Tooltip } from '../components/Tooltip.js'
 
 /** The zero address, which `sweep` reads as "the native balance". */
@@ -35,8 +40,41 @@ interface Holding {
 interface Target {
   address: Address
   chainId: number
-  /** The saved record, when there is one. Its recipe is what makes an undeployed drop recoverable. */
-  saved?: SavedDrop
+  /** The recipe, when this browser has it: saved, or open in the builder. It makes an undeployed drop recoverable. */
+  known?: { label: string; recipe: DropRecipeJson }
+}
+
+/**
+ * What to send. `deploy` deploys the drop without running its recipe, leaving an ordinary cow-shed at the
+ * same address: it needs the recipe, because the address is derived from it, so it is offered only for an
+ * undeployed drop this browser still holds.
+ */
+type TxKind = 'recover' | 'deploy'
+
+/** "A Safe, 2 of 3", linking to the Safe's signers, or "A contract wallet". */
+function OwnerKind({
+  chainId,
+  owner,
+  wallet,
+}: {
+  chainId: number
+  owner: Address
+  wallet: Exclude<OwnerWallet, { kind: 'account' }>
+}) {
+  if (wallet.kind !== 'safe') return <div className="hint">A contract wallet</div>
+  const text = `A Safe, ${wallet.threshold} of ${wallet.owners}`
+  const link = safeSetupLink(chainId, owner)
+  return (
+    <div className="hint">
+      {link ? (
+        <a href={link} target="_blank" rel="noreferrer">
+          {text} ↗
+        </a>
+      ) : (
+        text
+      )}
+    </div>
+  )
 }
 
 function short(address: string): string {
@@ -55,6 +93,8 @@ function short(address: string): string {
  * The two paths are the SDK's. A deployed drop is swept directly by its admin, which needs no recipe
  * at all; an undeployed one has to be deployed first, which does, so that path is only offered for a
  * drop whose recipe this browser still holds.
+ *
+ * When the owner is a Safe, the same transaction is handed to it instead of sent: see `SafeHandoff`.
  */
 export function RecoverTab({
   account,
@@ -63,7 +103,7 @@ export function RecoverTab({
 }: {
   account: Address | null
   /** The drop the builder is currently showing, so arriving here preselects it. */
-  active: { address: Address; recipe: unknown; chainId: number } | null
+  active: { address: Address; recipe: DropRecipeJson; chainId: number } | null
   onError?: (message: string) => void
 }) {
   const saved = useMemo(() => listDrops(), [])
@@ -74,6 +114,9 @@ export function RecoverTab({
   const [holdings, setHoldings] = useState<Holding[]>([])
   const [selected, setSelected] = useState<Address[]>([NATIVE])
   const [owner, setOwner] = useState<Address | null>(null)
+  /** Whether the owner can send for itself, or is a Safe the transaction has to be handed to. */
+  const [ownerWallet, setOwnerWallet] = useState<OwnerWallet | null>(null)
+  const [safeKind, setSafeKind] = useState<TxKind>('recover')
   const [deployed, setDeployed] = useState<boolean | null>(null)
   const [to, setTo] = useState('')
   const [adding, setAdding] = useState<Address | ''>('')
@@ -81,12 +124,21 @@ export function RecoverTab({
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
-  /** The chosen drop, and the chain to act on it: the saved record's, or the one picked for a pasted address. */
+  /**
+   * The chosen drop, and the chain to act on it: the saved record's, the builder's (a loaded recipe is
+   * not saved until it is copied or sent), or the one picked for a pasted address.
+   */
   const chosen: Target | null = useMemo(() => {
     if (!target || !isAddress(target)) return null
-    const record = saved.find((drop) => drop.address.toLowerCase() === target.toLowerCase())
-    return { address: target as Address, chainId: record?.chainId ?? typedChain, saved: record }
-  }, [target, saved, typedChain])
+    const same = (address: Address) => address.toLowerCase() === target.toLowerCase()
+    const record = saved.find((drop) => same(drop.address)) ?? (active && same(active.address) ? active : undefined)
+    if (!record) return { address: target as Address, chainId: typedChain }
+    return {
+      address: target as Address,
+      chainId: record.chainId,
+      known: { label: record.recipe.label, recipe: record.recipe },
+    }
+  }, [target, saved, active, typedChain])
 
   // Token list follows the chain, since a balance is only meaningful against the right one.
   useEffect(() => {
@@ -110,9 +162,9 @@ export function RecoverTab({
   const initialTokens = useCallback(
     (drop: Target): Address[] => {
       const named = new Set<Address>()
-      const recipe = drop.saved?.recipe
+      const recipe = drop.known?.recipe
       for (const step of recipe?.steps ?? []) {
-        for (const key of ['sellToken', 'buyToken', 'token'] as const) {
+        for (const key of ['sellToken', 'buyToken', 'token', 'inputToken', 'usdc', 'wrappedNative'] as const) {
           const value = (step as Record<string, unknown>)[key]
           if (typeof value === 'string' && isAddress(value)) named.add(value.toLowerCase() as Address)
         }
@@ -142,7 +194,7 @@ export function RecoverTab({
       ])
 
       setDeployed(Boolean(code && code !== '0x'))
-      setOwner(admin ?? (chosen.saved ? (chosen.saved.recipe.owner as Address) : null))
+      setOwner(admin ?? (chosen.known ? (chosen.known.recipe.owner as Address) : null))
 
       const rows: Holding[] = [
         { token: NATIVE, symbol: 'native', decimals: 18, balance: native as bigint },
@@ -174,9 +226,23 @@ export function RecoverTab({
     setOwner(null)
     setDeployed(null)
     setResult(null)
+    setSafeKind('recover')
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen?.address, chosen?.chainId])
+
+  useEffect(() => {
+    setOwnerWallet(null)
+    if (!chosen || !owner) return
+    let cancelled = false
+    readOwnerWallet(chosen.chainId, owner)
+      .then((wallet) => !cancelled && setOwnerWallet(wallet))
+      // Unknown is treated as an account: the page then asks for it to connect, as it always did.
+      .catch(() => !cancelled && setOwnerWallet({ kind: 'account' }))
+    return () => {
+      cancelled = true
+    }
+  }, [chosen?.chainId, owner])
 
   const options = useMemo<SelectOption<Address | ''>[]>(() => {
     const rows: SelectOption<Address | ''>[] = saved.map((drop) => ({
@@ -190,9 +256,9 @@ export function RecoverTab({
     if (active && !saved.some((drop) => drop.address.toLowerCase() === active.address.toLowerCase())) {
       rows.unshift({
         value: active.address,
-        label: short(active.address),
-        description: `${chainLabel(active.chainId)} · not saved`,
-        keywords: active.address,
+        label: active.recipe.label || short(active.address),
+        description: `${short(active.address)} · ${chainLabel(active.chainId)} · not saved`,
+        keywords: `${active.address} ${active.recipe.label}`,
         icon: <ChainLogo chainId={active.chainId} size={18} />,
         note: 'open in Recipes',
       })
@@ -256,71 +322,49 @@ export function RecoverTab({
     )
 
   const isOwner = account !== null && owner !== null && account.toLowerCase() === owner.toLowerCase()
-  const recipient = isAddress(to) ? (to as Address) : account
+  /** A Safe or other contract owner: the transaction is handed to it rather than sent from here. */
+  const handOff = ownerWallet !== null && ownerWallet.kind !== 'account' ? ownerWallet : null
+  // Blank sends to the owner, which is the connected account whenever this page sends it itself.
+  const recipient = isAddress(to) ? (to as Address) : owner
   const anythingToRecover = holdings.some((row) => selected.includes(row.token) && (row.balance ?? 0n) > 0n)
   /** An undeployed drop has to be deployed first, and only its recipe can do that. */
   const needsRecipe = deployed === false
-  const blocked = needsRecipe && !chosen?.saved
+  const blocked = needsRecipe && !chosen?.known
+  const canDeployOnly = deployed === false && Boolean(chosen?.known)
 
-  const recover = async () => {
-    if (!chosen || !account || !recipient) return
-    setBusy(true)
-    setResult(null)
-    try {
-      if ((await walletChainId()) !== chosen.chainId) await switchChain(chosen.chainId)
-
-      const tx = chosen.saved
-        ? buildRescueForState({
-            ...(() => {
-              const compiled = compileRecipe(chosen.saved.recipe)
-              return { deployment: compiled.deployment, owner: compiled.owner, setupData: compiled.setupData }
-            })(),
-            drop: chosen.address,
-            to: recipient,
-            tokens: selected,
-            deployed: deployed === true,
-          }).tx
-        : buildOwnerSweepTx({
-            deployment: getDeployment(chosen.chainId),
-            drop: chosen.address,
-            to: recipient,
-            tokens: selected,
-          })
-
-      const hash = await sendTransaction({ chainId: chosen.chainId, account, ...tx })
-      await getPublicClient(chosen.chainId).waitForTransactionReceipt({ hash })
-      setResult({ ok: true, text: `Recovered in ${hash}` })
-      await load()
-    } catch (cause) {
-      if (isUserRejection(cause)) return
-      setResult({ ok: false, text: cause instanceof Error ? cause.message : String(cause) })
-    } finally {
-      setBusy(false)
+  /** The transaction for `kind`, the same whether this page sends it or a Safe does. Throws if it cannot be built. */
+  const buildTx = (kind: TxKind): EvmCall => {
+    if (!chosen || !recipient) throw new Error('Pick a drop first.')
+    if (kind === 'deploy') {
+      if (!chosen.known) throw new Error('Deploying without the recipe needs the recipe.')
+      const compiled = compileRecipe(chosen.known.recipe)
+      return buildDeployOnlyTx({ deployment: compiled.deployment, owner: compiled.owner, setupData: compiled.setupData })
     }
-  }
-
-  /**
-   * Deploy the drop without running its recipe, leaving an ordinary cow-shed at the same address.
-   *
-   * Needs the recipe, because the address is derived from it — which is why this is offered only for
-   * an undeployed drop this browser still holds. After it the recipe never runs, so a drop whose
-   * conditions can no longer be met stops being a committed promise and becomes an account.
-   */
-  const deployOnly = async () => {
-    if (!chosen?.saved || !account) return
-    setBusy(true)
-    setResult(null)
-    try {
-      if ((await walletChainId()) !== chosen.chainId) await switchChain(chosen.chainId)
-      const compiled = compileRecipe(chosen.saved.recipe)
-      const tx = buildDeployOnlyTx({
+    if (chosen.known) {
+      const compiled = compileRecipe(chosen.known.recipe)
+      return buildRescueForState({
         deployment: compiled.deployment,
         owner: compiled.owner,
         setupData: compiled.setupData,
-      })
+        drop: chosen.address,
+        to: recipient,
+        tokens: selected,
+        deployed: deployed === true,
+      }).tx
+    }
+    return buildOwnerSweepTx({ deployment: getDeployment(chosen.chainId), drop: chosen.address, to: recipient, tokens: selected })
+  }
+
+  const send = async (kind: TxKind) => {
+    if (!chosen || !account) return
+    setBusy(true)
+    setResult(null)
+    try {
+      const tx = buildTx(kind)
+      if ((await walletChainId()) !== chosen.chainId) await switchChain(chosen.chainId)
       const hash = await sendTransaction({ chainId: chosen.chainId, account, ...tx })
       await getPublicClient(chosen.chainId).waitForTransactionReceipt({ hash })
-      setResult({ ok: true, text: `Deployed in ${hash}` })
+      setResult({ ok: true, text: `${kind === 'deploy' ? 'Deployed' : 'Recovered'} in ${hash}` })
       await load()
     } catch (cause) {
       if (isUserRejection(cause)) return
@@ -329,6 +373,18 @@ export function RecoverTab({
       setBusy(false)
     }
   }
+
+  /** What the Safe is handed: built on every render, since it follows the ticks and the recipient. */
+  const safeTx = ((): { ok: true; value: EvmCall } | { ok: false; reason: string } => {
+    if (!handOff || !chosen) return { ok: false, reason: '' }
+    if (blocked) return { ok: false, reason: 'This drop needs its recipe first.' }
+    if (safeKind === 'recover' && !anythingToRecover) return { ok: false, reason: 'Nothing ticked holds a balance.' }
+    try {
+      return { ok: true, value: buildTx(safeKind) }
+    } catch (cause) {
+      return { ok: false, reason: cause instanceof Error ? cause.message : String(cause) }
+    }
+  })()
 
   const explorer = chosen ? blockExplorer(chosen.chainId) : null
 
@@ -355,11 +411,11 @@ export function RecoverTab({
             filterPlaceholder="Search, or paste an address"
             placeholder="Pick a drop, or paste an address"
           />
-          {chosen && !chosen.saved && (
+          {chosen && !chosen.known && (
             <Select
               label="Network"
               value={chosen.chainId}
-              options={[...new Set([1, 100, 8453, 11155111, chosen.chainId])].map((id) => ({
+              options={DROP_CHAINS.map(({ chainId: id }) => ({
                 value: id,
                 label: chainLabel(id),
                 icon: <ChainLogo chainId={id} size={18} />,
@@ -390,13 +446,16 @@ export function RecoverTab({
               {owner === null ? (
                 deployed === false ? 'unknown until deployed' : 'checking…'
               ) : (
-                <code className="address">{owner}</code>
+                <>
+                  <code className="address">{owner}</code>
+                  {handOff && <OwnerKind chainId={chosen.chainId} owner={owner} wallet={handOff} />}
+                </>
               )}
             </dd>
           </dl>
         )}
 
-        {chosen && owner !== null && !isOwner && (
+        {chosen && owner !== null && ownerWallet?.kind === 'account' && !isOwner && (
           <p className="hint warn-note">
             Only the owner can recover this drop. Connect {short(owner)}.
           </p>
@@ -470,43 +529,79 @@ export function RecoverTab({
               <label>
                 <span className="label-text">
                   Send to
-                  <Tooltip title="Recipient">Blank means the connected account.</Tooltip>
+                  <Tooltip title="Recipient">Blank means the drop’s owner.</Tooltip>
                 </span>
-                <input placeholder="0x… — blank means the connected account" value={to} onChange={(e) => setTo(e.target.value)} />
+                <input placeholder="0x… — blank means the owner" value={to} onChange={(e) => setTo(e.target.value)} />
               </label>
             </div>
 
-            <div className="actions">
-              <button
-                onClick={() => void recover()}
-                disabled={busy || loading || !isOwner || blocked || !anythingToRecover}
-              >
-                {busy ? 'Recovering…' : 'Recover funds'}
-              </button>
-              {deployed === false && chosen.saved && (
-                <Tooltip
-                  title="Deploy shed only"
-                  trigger={
-                    <button onClick={() => void deployOnly()} disabled={busy || loading || !isOwner}>
-                      Deploy shed only
-                    </button>
+            {handOff && owner ? (
+              <>
+                {canDeployOnly && (
+                  <div className="grid">
+                    <Select
+                      label="Transaction"
+                      value={safeKind}
+                      options={[
+                        { value: 'recover' as const, label: 'Recover funds', description: 'Deploy without the recipe and sweep, in one transaction' },
+                        { value: 'deploy' as const, label: 'Deploy shed only', description: 'Skip the recipe and leave an ordinary cow-shed' },
+                      ]}
+                      onChange={setSafeKind}
+                    />
+                  </div>
+                )}
+                <SafeHandoff
+                  chainId={chosen.chainId}
+                  owner={owner}
+                  wallet={handOff}
+                  name={`${safeKind === 'deploy' ? 'Deploy' : 'Recover'} ${chosen.known?.label || short(chosen.address)}`}
+                  description={
+                    safeKind === 'deploy'
+                      ? `Deploys cow-drop ${chosen.address} without running its recipe.`
+                      : `Sweeps cow-drop ${chosen.address} to ${recipient ?? owner}.`
                   }
+                  fileName={`${safeKind === 'deploy' ? 'deploy' : 'recover'}-${chosen.address.slice(0, 10).toLowerCase()}.json`}
+                  tx={safeTx}
+                />
+                <div className="actions">
+                  <button onClick={() => void load()} disabled={loading}>
+                    {loading ? 'Reading…' : 'Refresh balances'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="actions">
+                <button
+                  onClick={() => void send('recover')}
+                  disabled={busy || loading || !isOwner || blocked || !anythingToRecover}
                 >
-                  <span>
-                    Deploys the drop at its committed address and skips the recipe, leaving an
-                    ordinary cow-shed the owner drives directly.
-                  </span>
-                  <span>
-                    For a drop whose recipe can no longer succeed and which is worth keeping as an
-                    account rather than emptying — the recipe never runs afterwards. Recovering
-                    funds does not need this first: that path deploys and sweeps in one transaction.
-                  </span>
-                </Tooltip>
-              )}
-              <button onClick={() => void load()} disabled={loading}>
-                {loading ? 'Reading…' : 'Refresh balances'}
-              </button>
-            </div>
+                  {busy ? 'Recovering…' : 'Recover funds'}
+                </button>
+                {deployed === false && chosen.known && (
+                  <Tooltip
+                    title="Deploy shed only"
+                    trigger={
+                      <button onClick={() => void send('deploy')} disabled={busy || loading || !isOwner}>
+                        Deploy shed only
+                      </button>
+                    }
+                  >
+                    <span>
+                      Deploys the drop at its committed address and skips the recipe, leaving an
+                      ordinary cow-shed the owner drives directly.
+                    </span>
+                    <span>
+                      For a drop whose recipe can no longer succeed and which is worth keeping as an
+                      account rather than emptying — the recipe never runs afterwards. Recovering
+                      funds does not need this first: that path deploys and sweeps in one transaction.
+                    </span>
+                  </Tooltip>
+                )}
+                <button onClick={() => void load()} disabled={loading}>
+                  {loading ? 'Reading…' : 'Refresh balances'}
+                </button>
+              </div>
+            )}
 
             <p className="hint">
               Empty balances are skipped, so ticking one that is not there is harmless.
