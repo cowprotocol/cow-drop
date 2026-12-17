@@ -7,11 +7,13 @@ import {console} from "forge-std/console.sol";
 import {CowOrderPoster} from "src/CowOrderPoster.sol";
 import {DropExecutor} from "src/DropExecutor.sol";
 import {DropBungeeReceiver} from "src/bridge/DropBungeeReceiver.sol";
+import {CctpConvertHandler} from "src/handlers/CctpConvertHandler.sol";
 import {ConvertHandler} from "src/handlers/ConvertHandler.sol";
 import {PaymentHandler} from "src/handlers/PaymentHandler.sol";
 import {SellBalanceHandler} from "src/handlers/SellBalanceHandler.sol";
 import {IComposableCowLike, ISettlementLike} from "src/interfaces/IDropExternal.sol";
 import {BridgeSteps} from "src/steps/BridgeSteps.sol";
+import {CctpSteps} from "src/steps/CctpSteps.sol";
 import {ConvertSteps} from "src/steps/ConvertSteps.sol";
 import {CooldownSteps} from "src/steps/CooldownSteps.sol";
 import {GuardSteps} from "src/steps/GuardSteps.sol";
@@ -85,6 +87,8 @@ contract DeployScript is Script {
         address convertHandler;
         address hookPaymentSteps;
         address hookWrapSteps;
+        address cctpSteps;
+        address cctpConvertHandler;
         address cowOrderPoster;
         address bungeeReceiver;
         address composableCow;
@@ -278,6 +282,25 @@ contract DeployScript is Script {
             new HookWrapSteps{salt: SALT}(PaymentSteps(paymentSteps));
         }
 
+        // `HookPaymentSteps` and `BridgeSteps` with USDC looked up from CCTP, and `ConvertHandler` buying
+        // it, so a USDC recipe has one address on every chain. Only recipes naming them reach these, so
+        // joining the generation moves no drop.
+        bytes memory cctpStepsInit =
+            abi.encodePacked(type(CctpSteps).creationCode, abi.encode(hookPaymentSteps, bridgeSteps));
+        address cctpSteps = _create2(cctpStepsInit);
+        if (cctpSteps.code.length == 0) {
+            vm.broadcast();
+            new CctpSteps{salt: SALT}(HookPaymentSteps(hookPaymentSteps), BridgeSteps(bridgeSteps));
+        }
+
+        bytes memory cctpConvertInit =
+            abi.encodePacked(type(CctpConvertHandler).creationCode, abi.encode(convertHandler));
+        address cctpConvertHandler = _create2(cctpConvertInit);
+        if (cctpConvertHandler.code.length == 0) {
+            vm.broadcast();
+            new CctpConvertHandler{salt: SALT}(ConvertHandler(convertHandler));
+        }
+
         // Not part of any drop address: nothing in a recipe reaches it, because the steps inline the
         // `CowOrder` library instead. It ships with the generation because it is the address a
         // third-party contract integrates against, and that address has to be stable and recorded.
@@ -317,6 +340,8 @@ contract DeployScript is Script {
             convertHandler: convertHandler,
             hookPaymentSteps: hookPaymentSteps,
             hookWrapSteps: hookWrapSteps,
+            cctpSteps: cctpSteps,
+            cctpConvertHandler: cctpConvertHandler,
             cowOrderPoster: cowOrderPoster,
             bungeeReceiver: bungeeReceiver,
             composableCow: composableCow,
@@ -352,6 +377,8 @@ contract DeployScript is Script {
         console.log("convertHandler     ", d.convertHandler);
         console.log("hookPaymentSteps   ", d.hookPaymentSteps);
         console.log("hookWrapSteps      ", d.hookWrapSteps);
+        console.log("cctpSteps          ", d.cctpSteps);
+        console.log("cctpConvertHandler ", d.cctpConvertHandler);
         console.log("cowOrderPoster     ", d.cowOrderPoster);
         console.log("bungeeReceiver     ", d.bungeeReceiver);
         console.log("executor           ", d.executor);
@@ -390,6 +417,8 @@ contract DeployScript is Script {
         vm.serializeAddress(obj, "convertHandler", d.convertHandler);
         vm.serializeAddress(obj, "hookPaymentSteps", d.hookPaymentSteps);
         vm.serializeAddress(obj, "hookWrapSteps", d.hookWrapSteps);
+        vm.serializeAddress(obj, "cctpSteps", d.cctpSteps);
+        vm.serializeAddress(obj, "cctpConvertHandler", d.cctpConvertHandler);
         vm.serializeAddress(obj, "cowOrderPoster", d.cowOrderPoster);
         vm.serializeAddress(obj, "bungeeReceiver", d.bungeeReceiver);
         string memory json = vm.serializeAddress(obj, "executor", d.executor);
