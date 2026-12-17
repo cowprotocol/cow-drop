@@ -76,21 +76,35 @@ contract ConvertHandlerTest is StepsBase {
         });
     }
 
-    /// @dev The whole recipe: let the relayer pull the chosen token, then register with ComposableCoW.
-    function _recipe() internal view returns (bytes memory) {
-        IConditionalOrder.ConditionalOrderParams memory params = IConditionalOrder.ConditionalOrderParams({
-            handler: IConditionalOrder(address(handler)), salt: bytes32(0), staticInput: abi.encode(_data())
-        });
+    /// @dev The handler the recipe registers, and what it registers it with. Overridden to run this
+    ///      suite through a handler that wraps this one.
+    function _registered() internal view virtual returns (address) {
+        return address(handler);
+    }
 
-        uint256 first = native ? 1 : 0;
-        Call[] memory calls = new Call[](first + 2);
-        if (native) calls[0] = _step(address(wraps), abi.encodeCall(HookWrapSteps.wrapNativeIfSold, ()));
-        calls[first] = _step(
+    function _staticInput() internal view virtual returns (bytes memory) {
+        return abi.encode(_data());
+    }
+
+    function _approveStep() internal view virtual returns (Call memory) {
+        return _step(
             address(hookPayments),
             abi.encodeCall(
                 HookPaymentSteps.approvePayment, (address(buyToken), recipient, strict ? address(handler) : address(0))
             )
         );
+    }
+
+    /// @dev The whole recipe: let the relayer pull the chosen token, then register with ComposableCoW.
+    function _recipe() internal view returns (bytes memory) {
+        IConditionalOrder.ConditionalOrderParams memory params = IConditionalOrder.ConditionalOrderParams({
+            handler: IConditionalOrder(_registered()), salt: bytes32(0), staticInput: _staticInput()
+        });
+
+        uint256 first = native ? 1 : 0;
+        Call[] memory calls = new Call[](first + 2);
+        if (native) calls[0] = _step(address(wraps), abi.encodeCall(HookWrapSteps.wrapNativeIfSold, ()));
+        calls[first] = _approveStep();
         calls[first + 1] = Call({
             target: address(composableCow),
             value: 0,
@@ -164,7 +178,7 @@ contract ConvertHandlerTest is StepsBase {
             address(payments),
             abi.encodeCall(PaymentSteps.activatePayment, (owner, recipe, address(order.sellToken))),
             true,
-            address(handler),
+            _registered(),
             abi.encodeCall(
                 ConvertHandler.verify,
                 (
@@ -173,7 +187,7 @@ contract ConvertHandlerTest is StepsBase {
                     LibCowOrder.hash(order, DOMAIN),
                     DOMAIN,
                     bytes32(0),
-                    abi.encode(_data()),
+                    _staticInput(),
                     offchainInput,
                     order
                 )
@@ -208,9 +222,7 @@ contract ConvertHandlerTest is StepsBase {
 
         bytes32 paramsHash = keccak256(
             abi.encode(
-                ConditionalOrderParamsMirror({
-                    handler: address(handler), salt: bytes32(0), staticInput: abi.encode(_data())
-                })
+                ConditionalOrderParamsMirror({handler: _registered(), salt: bytes32(0), staticInput: _staticInput()})
             )
         );
         assertTrue(composableCow.singleOrders(drop, paramsHash), "handler not registered for the drop");
@@ -297,16 +309,17 @@ contract ConvertHandlerTest is StepsBase {
         (address drop,,) = _arrived(otherToken);
         LibCowOrder.Data memory order = _order(address(otherToken), HOOK_FREE_APP_DATA);
 
-        handler.verify(
-            drop,
-            address(0),
-            LibCowOrder.hash(order, DOMAIN),
-            DOMAIN,
-            bytes32(0),
-            abi.encode(_data()),
-            _input("", _sign(pricerKey, drop, order)),
-            order
-        );
+        IConditionalOrderHandler(_registered())
+            .verify(
+                drop,
+                address(0),
+                LibCowOrder.hash(order, DOMAIN),
+                DOMAIN,
+                bytes32(0),
+                _staticInput(),
+                _input("", _sign(pricerKey, drop, order)),
+                order
+            );
     }
 
     function test_verify_wholyEmptyInputIsAnUnsignedOrderWithNoHook() external {
@@ -314,9 +327,8 @@ contract ConvertHandlerTest is StepsBase {
         (address drop,,) = _arrived(otherToken);
         LibCowOrder.Data memory order = _order(address(otherToken), HOOK_FREE_APP_DATA);
 
-        handler.verify(
-            drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), abi.encode(_data()), "", order
-        );
+        IConditionalOrderHandler(_registered())
+            .verify(drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), _staticInput(), "", order);
     }
 
     function test_strict_refusesAnOrderWhoseHookDidNotRun() external {
@@ -325,9 +337,8 @@ contract ConvertHandlerTest is StepsBase {
         bytes memory input = _priced(drop, recipe, order);
 
         _expectNotValid("recipe did not run in this transaction");
-        handler.verify(
-            drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), abi.encode(_data()), input, order
-        );
+        IConditionalOrderHandler(_registered())
+            .verify(drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), _staticInput(), input, order);
     }
 
     function test_strict_acceptsAnOrderWhoseHookRan() external {
@@ -401,9 +412,8 @@ contract ConvertHandlerTest is StepsBase {
         }
 
         vm.expectRevert();
-        handler.verify(
-            drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), abi.encode(_data()), input, order
-        );
+        IConditionalOrderHandler(_registered())
+            .verify(drop, address(0), LibCowOrder.hash(order, DOMAIN), DOMAIN, bytes32(0), _staticInput(), input, order);
     }
 
     function test_getTradeableOrder_tellsAWatchTowerToStop() external {
@@ -412,7 +422,7 @@ contract ConvertHandlerTest is StepsBase {
                 IConditionalOrderHandler.PollNever.selector, "the poster chooses the sell token and the price"
             )
         );
-        handler.getTradeableOrder(address(0), address(0), bytes32(0), "", "");
+        IConditionalOrderHandler(_registered()).getTradeableOrder(address(0), address(0), bytes32(0), "", "");
     }
 
     function _copy(LibCowOrder.Data memory order) internal pure returns (LibCowOrder.Data memory) {

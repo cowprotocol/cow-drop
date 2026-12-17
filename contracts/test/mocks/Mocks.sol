@@ -356,3 +356,29 @@ contract MockTokenMessenger {
         minFinalityThreshold = minFinalityThreshold_;
     }
 }
+
+/// @dev `MockTokenMessenger` that is also its own minter and message transmitter, for `LocalUsdc`.
+contract MockCctp is MockTokenMessenger {
+    uint32 public localDomain;
+    mapping(uint32 => mapping(bytes32 => address)) internal linked;
+
+    constructor(uint32 localDomain_) {
+        localDomain = localDomain_;
+    }
+
+    function link(uint32 remoteDomain, address remoteToken, address localToken) external {
+        linked[remoteDomain][bytes32(uint256(uint160(remoteToken)))] = localToken;
+    }
+
+    function localMinter() external view returns (address) {
+        return address(this);
+    }
+
+    function localMessageTransmitter() external view returns (address) {
+        return address(this);
+    }
+
+    function getLocalToken(uint32 remoteDomain, bytes32 remoteToken) external view returns (address) {
+        return linked[remoteDomain][remoteToken];
+    }
+}
