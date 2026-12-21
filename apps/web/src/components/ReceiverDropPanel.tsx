@@ -1,4 +1,4 @@
-import type { CompiledRecipe, DropRecipeJson } from '@cowprotocol/cow-drop-sdk'
+import { SHED_PROBLEM_TEXT, type CompiledRecipe, type DropRecipeJson } from '@cowprotocol/cow-drop-sdk'
 import { formatUnits, type Address } from 'viem'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -68,7 +68,11 @@ export function ReceiverDropPanel({
     }
   }
 
-  const holds = status ? `Holds ${formatUnits(status.balance, info?.decimals ?? 18)} ${info?.symbol ?? ''}` : 'Reading…'
+  const holds = !status
+    ? 'Reading…'
+    : status.changed.length > 0
+      ? `Do not fund: ${status.changed.map((problem) => SHED_PROBLEM_TEXT[problem]).join('; ')}`
+      : `Holds ${formatUnits(status.balance, info?.decimals ?? 18)} ${info?.symbol ?? ''}`
 
   return (
     <DropCard

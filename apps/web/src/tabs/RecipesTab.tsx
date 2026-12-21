@@ -3,6 +3,7 @@ import {
   DEFAULT_POST_HOOK_GAS_LIMIT,
   DROP_CHAINS,
   LATEST_GENERATION,
+  SHED_PROBLEM_TEXT,
   activateOnArrival,
   bridgeOnArrival,
   compileRecipe,
@@ -447,6 +448,9 @@ function DropState({
   bridging: boolean
 }) {
   const state = (() => {
+    if (status.changed.length > 0 || status.bridgeChanged.length > 0) {
+      return { tone: 'warn', label: 'Do not fund', detail: 'A drop no longer matches what its address commits to.' } as const
+    }
     if (status.missing.length > 0) {
       return { tone: 'warn', label: 'Cannot activate here', detail: 'The chain is missing contracts a drop needs.' } as const
     }
@@ -2585,6 +2589,9 @@ export function RecipesTab({
                     </Tooltip>
                   </p>
                 )}
+                {status && (status.changed.length > 0 || status.bridgeChanged.length > 0) && (
+                  <p className="hint warn-box">Do not fund this drop: step 4 says what no longer matches.</p>
+                )}
                 <p className="hint">
                   Before you send anything, step 7 shows what this address commits to.
                 </p>
@@ -2668,6 +2675,20 @@ export function RecipesTab({
                           addresses are deterministic, so this drop address will not change once the
                           missing pieces are deployed.
                         </Tooltip>
+                      </p>
+                    )}
+                    {status.changed.length > 0 && (
+                      <p className="hint warn-box">
+                        Do not fund this drop: it no longer matches what its address commits to
+                        ({status.changed.map((problem) => SHED_PROBLEM_TEXT[problem]).join('; ')}), so
+                        what arrives may not be safe.
+                      </p>
+                    )}
+                    {status.bridgeChanged.length > 0 && (
+                      <p className="hint warn-box">
+                        Do not fund this drop: the drop it bridges to no longer matches what its address
+                        commits to ({status.bridgeChanged.map((problem) => SHED_PROBLEM_TEXT[problem]).join('; ')}),
+                        so what is bridged there may not be safe.
                       </p>
                     )}
                   </>

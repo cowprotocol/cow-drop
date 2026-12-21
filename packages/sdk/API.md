@@ -89,6 +89,12 @@ so asking a guard for `deployment.twapSteps` would misstate what moves that guar
 | `deriveDropAddress({ deployment, owner, setupData })` | The CREATE2 derivation, off-chain. This is why the UI can quote an address as you type. |
 | `encodeRecipe(recipe)` / `decodeRecipe(setupData)` | The abi encoding the address actually commits to. Structural only — for meaning, use `describeRecipe`. |
 | `getDeployment(chainId, generation?)` | The addresses that define what a drop address is. `generation` defaults to `LATEST_GENERATION`; `GENERATIONS` holds them all. Throws for an unsupported chain, and distinctly for an unknown generation. |
+| `readShedSlots(client, address)` | The code and three storage slots of a cow-shed, read together with a viem `PublicClient`. |
+| `shedProblems(expectedDropShed(deployment), slots)` | What no longer matches the address on a deployed drop: implementation, `initialized`, trusted executor, pre-sign storage. Empty means safe to fund. An undeployed address is always empty. |
+
+A derived address is safe to fund only while undeployed or while `shedProblems` is empty: one signed hook
+with a delegatecall can rewrite any of those slots, leaving a backdoor for whatever arrives next. A failed
+read means unknown, never safe.
 
 ## Transactions and orders
 
