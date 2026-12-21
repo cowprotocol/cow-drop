@@ -6,17 +6,21 @@ import {
   buildHookPaymentOrder,
   compileRecipe,
   COW_VAULT_RELAYER,
+  expectedDropShed,
   findHookConvert,
   findHookPayment,
   findSellBalanceOrders,
   hookNeeded,
   getDeployment,
   parseOrderPlacement,
+  readShedSlots,
+  shedProblems,
   toOrderBookPayload,
   type CompiledRecipe,
   type DropDeployment,
   type HookOrder,
   type DropRecipeJson,
+  type ShedProblem,
 } from '@cowprotocol/cow-drop-sdk'
 import type { OrderCreation } from '@cowprotocol/cow-sdk'
 import { encodeFunctionData, keccak256, toBytes, type Address, type Hex, type TransactionReceipt } from 'viem'
@@ -210,6 +214,9 @@ export interface DropStatus {
   deployed: boolean
   /** Which contracts this recipe needs but cannot find on this chain. */
   missing: string[]
+  /** What no longer matches the drop's address, and the bridge drop's: if anything, do not fund it. */
+  changed: ShedProblem[]
+  bridgeChanged: ShedProblem[]
   balance: bigint
   nativeBalance: bigint
 }
@@ -225,8 +232,9 @@ export async function readDropStatus(
   bridge?: CompiledRecipe,
 ): Promise<DropStatus> {
   const client = getPublicClient(compiled.deployment.chainId)
-  const [code, missing, balance, nativeBalance] = await Promise.all([
-    client.getCode({ address: compiled.address }),
+  const [slots, bridgeSlots, missing, balance, nativeBalance] = await Promise.all([
+    readShedSlots(client, compiled.address),
+    bridge ? readShedSlots(getPublicClient(bridge.deployment.chainId), bridge.address) : null,
     Promise.all([readMissingForRecipe(compiled), bridge ? readMissingForRecipe(bridge) : []]).then(
       ([own, bridged]) => [...new Set([...own, ...bridged])],
     ),
@@ -236,7 +244,14 @@ export async function readDropStatus(
     client.getBalance({ address: compiled.address }),
   ])
 
-  return { deployed: hasCode(code), missing, balance, nativeBalance }
+  return {
+    deployed: hasCode(slots.code),
+    missing,
+    changed: shedProblems(expectedDropShed(compiled.deployment), slots),
+    bridgeChanged: bridge && bridgeSlots ? shedProblems(expectedDropShed(bridge.deployment), bridgeSlots) : [],
+    balance,
+    nativeBalance,
+  }
 }
 
 /**
